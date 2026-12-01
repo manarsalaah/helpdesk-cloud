@@ -1,55 +1,45 @@
-# HelpDesk Cloud
+# HelpDesk Cloud — AWS Academy (L1 à L5)
 
-Plateforme web de gestion des incidents informatiques hébergée sur AWS (architecture 3-tiers).
-Projet de semestre ING-4-CIM — Sabrine Trabelsi, Manar Salah, Cyrine Messaoud.
+Projet académique d'une plateforme de gestion des demandes de support IT, déployée sur AWS avec CloudFormation.
 
 ## Architecture
+Consulter [`docs/architecture-cible.md`](docs/architecture-cible.md) et les guides [`docs/L3-demo.md`](docs/L3-demo.md), [`docs/L4-demo.md`](docs/L4-demo.md), [`docs/L5-demo.md`](docs/L5-demo.md).
 
-Internet → Internet Gateway → ALB (sous-réseaux publics) → EC2 (Next.js + NestJS) en Auto Scaling sur 2 AZ → RDS PostgreSQL (sous-réseaux privés).
-S3 privé pour les pièces jointes, CloudWatch pour la supervision, CloudFormation pour l'IaC.
-Détails et justifications : [docs/L2-architecture-cout.md](docs/L2-architecture-cout.md).
-
-## Structure du dépôt
-
-| Dossier | Contenu |
-| --- | --- |
-| `infra/` | Templates CloudFormation (`network.yaml`, `security.yaml`, `compute.yaml`, ...) |
-| `app/` | Code de l'application (frontend / backend) |
-| `scripts/` | `deploy.sh`, `destroy.sh` |
-| `docs/` | Livrables L1, L2, L3, plan de présentation |
+## Structure
+- `app/backend` : API NestJS existante.
+- `app/frontend` : portail Next.js minimal fonctionnel.
+- `infra/network.yaml` : VPC, sous-réseaux, routage, NAT régional/zonal, S3 Gateway Endpoint.
+- `infra/nacl.yaml`, `infra/security.yaml` : segmentation réseau.
+- `infra/endpoints.yaml` : endpoints SSM et endpoints optionnels.
+- `infra/compute.yaml` : instance de validation L3.
+- `infra/l4-application.yaml` : CloudFront, ALB public/interne, ASG frontend/backend.
+- `infra/l5-data.yaml` : RDS PostgreSQL privé Multi-AZ, Secrets Manager, S3 privé.
+- `scripts/deploy.sh`, `scripts/destroy.sh` : orchestration CloudFormation.
 
 ## Prérequis
+AWS CLI v2, Bash (Git Bash/WSL/Linux), session AWS Academy active, droits CloudFormation/EC2/ELB/CloudFront/RDS/S3/Secrets Manager et quotas suffisants. Région par défaut : `us-east-1`.
 
-- AWS CLI v2
-- Une session AWS Academy active (région `us-east-1`)
+Le profil d'instance par défaut est `LabInstanceProfile` fourni par AWS Academy. Le compte doit autoriser son utilisation par EC2. Vérifier également que ce profil dispose des permissions S3 requises avant de prétendre que les pièces jointes sont stockées dans S3.
 
-## Charger les identifiants AWS Academy
-
-1. AWS Academy → Learner Lab → *Start Lab* → *AWS Details* → *Show* (AWS CLI).
-2. Copier le bloc dans `~/.aws/credentials` (il contient `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`).
-3. Vérifier : `aws sts get-caller-identity`
-
-Les identifiants expirent à chaque fin de session : les recharger à chaque séance. Ne jamais les committer.
-
-## Reconstruire l'infrastructure
+## Déploiement
+**Attention : les ressources NAT, ALB, CloudFront, EC2, RDS et endpoints peuvent générer des coûts.** Ne lancer qu'après validation du budget et des quotas. Ce dépôt ne déclenche aucun déploiement automatiquement.
 
 ```bash
-./scripts/deploy.sh
+# Git Bash / WSL, après configuration de la session AWS Academy
+export AWS_REGION=us-east-1
+export PROJECT_NAME=helpdesk
+export NAT_MODE=regional
+export EXTRA_ENDPOINTS=false
+bash scripts/deploy.sh
 ```
 
-Ordre des piles : `helpdesk-network` → `helpdesk-security` → `helpdesk-compute`.
-Le script affiche l'URL de l'application à la fin (attendre ~2 min le User Data).
+L'ordre de création est : réseau → NACL → SG → endpoints → instance L3 → données L5 → application L4. L'ordre L5 avant L4 permet de fournir les sorties RDS/bucket au lancement du backend.
 
-## Détruire l'infrastructure (fin de CHAQUE séance)
-
+## Destruction
 ```bash
-./scripts/destroy.sh
+bash scripts/destroy.sh
 ```
+Le stack L5 possède une politique Snapshot sur RDS ; le snapshot conservé continue d'occuper du stockage et doit être supprimé séparément si l'enseignant l'autorise. Le script ne doit jamais cibler les stacks gérées par AWS Academy.
 
-Le script supprime les piles dans l'ordre inverse et vérifie qu'aucune instance ne reste active.
-
-## Règles d'équipe
-
-- Aucune ressource créée à la main dans la console : tout passe par `infra/`.
-- Destruction en fin de séance, sans exception (une semaine d'oubli ≈ 35 % du crédit).
-- Pas de secret dans Git.
+## Limites et validation
+Les templates n'ont pas été déployés dans votre compte AWS depuis cet environnement. Le compte AWS Academy peut refuser certaines ressources ou tailles. Le backend source contient encore des points à finaliser pour une vraie production (permissions métier, migration TypeORM, intégration S3 complète, secrets récupérés via SDK, tests). Le template L4 télécharge le dépôt GitHub public au boot : remplacer par un artefact versionné/CI-CD pour un usage réel.

@@ -19,8 +19,8 @@ Parameters:
     Description: Port NestJS
   InternalAlbPort:
     Type: Number
-    Default: 443
-    Description: Port du listener du LB interne
+    Default: 80
+    Description: Port HTTP du listener interne (TLS a ajouter avec certificat ACM)
   AlbPublicPort:
     Type: Number
     Default: 80

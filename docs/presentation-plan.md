@@ -1,20 +1,10 @@
-# Plan de présentation (15 min, tous les membres)
+# Plan de présentation L1–L5
 
-Répartition proposée (à échanger librement) :
+1. Besoin métier, acteurs et périmètre HelpDesk.
+2. Architecture cible et justification des choix AWS.
+3. Réseau L3 : VPC, 2 AZ, 10 sous-réseaux, routage, NAT régional, endpoint S3, NACL et SG.
+4. L4 : CloudFront, ALB public, ASG frontend, ALB interne, ASG backend ; démonstration de remplacement d'une instance.
+5. L5 : RDS PostgreSQL privé Multi-AZ, sauvegardes, Secret Manager, bucket S3 privé et endpoint S3.
+6. Sécurité, coûts, limites AWS Academy et démonstrations réalisées.
 
-| Min | Contenu | Qui |
-| --- | --- | --- |
-| 0–1 | Introduction de l'équipe et du sujet | Sabrine |
-| 1–5 | **L1** : problème, acteurs, fonctionnalités MVP, composants, dépôt Git | Sabrine |
-| 5–10 | **L2** : schéma, justification des services selon les 5 axes, estimation de coût (≈ 0,094 USD/h, ≈ 16 USD/semaine oubliée) | Manar |
-| 10–14 | **L3** : démonstration live (voir `L3-demo.md`) et script de destruction | Cyrine |
-| 14–15 | Conclusion et suite (L4 : ALB + Auto Scaling) | Cyrine |
-
-Rappels du prof :
-- Rien de construit à la main dans la console.
-- Détruire toutes les ressources à la fin de la séance.
-
-Messages à faire passer :
-1. Projet d'infrastructure : l'application est la charge de travail.
-2. Tout est reproductible : `deploy.sh` / `destroy.sh`.
-3. Choix assumés : pas de NAT (coût), RDS single-AZ (budget), SG en cascade ALB → EC2 → RDS.
+Ne présenter comme « testé » que ce qui a été réellement déployé et vérifié dans le compte.

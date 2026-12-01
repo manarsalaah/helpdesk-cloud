@@ -10,19 +10,19 @@
 | helpdesk-endpoints | `infra/endpoints.yaml` | Endpoints d'interface Systems Manager (ssm, ssmmessages, ec2messages) |
 | helpdesk-compute | `infra/compute.yaml` | 1 instance backend t3.micro en sous-réseau privé (serveur Node.js minimal) |
 
-Coût pendant la démo : environ 0,17 USD/h. Stratégie d'état : `docs/etat-iac.md`.
+Les coûts dépendent des ressources et de la durée ; voir `docs/L2-architecture-cout.md`. Stratégie d’état : `docs/etat-iac.md`.
 
 ## Avant la présentation (à faire AVANT la salle)
 
 1. Recharger les identifiants AWS Academy, `aws sts get-caller-identity`.
-2. Répétition complète : `./scripts/deploy.sh` puis `./scripts/destroy.sh`.
+2. Répétition complète : `CONFIRM_DEPLOY=YES ./scripts/deploy.sh` puis `CONFIRM_DESTROY=YES ./scripts/destroy.sh`.
 3. **Premier déploiement : vérifier que le NAT régional est accepté par le Lab.** Si la pile `network` échoue sur la ressource `NatGateway`, relancer avec `NAT_MODE=zonal ./scripts/deploy.sh` (plan B, NAT classique dans le sous-réseau public A) et adapter la justification ci-dessous.
 4. Tout relancer **10 minutes avant** de passer (User Data ≈ 2 min).
 
 ## Déroulé (≈ 5 min)
 
 1. Montrer le dépôt : `infra/` (un module par pile), `scripts/`.
-2. `./scripts/deploy.sh` (ou montrer le résultat si déjà lancé) : les 5 piles dans l'ordre.
+2. `./scripts/deploy.sh` (ou montrer le résultat si déjà lancé) : les piles dans l’ordre.
 3. Console VPC : 10 sous-réseaux sur 2 AZ ; table publique (0.0.0.0/0 → IGW), tables privées (0.0.0.0/0 → NAT, route S3 → endpoint), table des données **sans route Internet**.
 4. NACL : une par couche ; Security Groups : chaque couche n'accepte que la précédente, RDS uniquement le SG du backend.
 5. Console EC2 : l'instance backend n'a **aucune IP publique**. Console Systems Manager > Session Manager : ouvrir une session, puis `curl localhost:3001/health` (`ok`) et `curl localhost:3001/egress` (renvoie l'IP publique du NAT : preuve de l'accès sortant).
