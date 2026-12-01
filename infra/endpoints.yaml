@@ -1,0 +1,100 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: HelpDesk Cloud - L3 - Endpoints d'interface (Systems Manager ; Secrets Manager, logs et metriques en option)
+
+# Une ENI par endpoint dans chaque sous-reseau backend (A et B), Private DNS active.
+# Cout : 0,01 USD/h par endpoint et par AZ. Le socle SSM (3 endpoints x 2 AZ) est toujours cree ;
+# les 3 autres (secretsmanager, logs, monitoring) s'activent avec EnableExtraEndpoints=true (L5 pour les secrets, L6 pour la supervision).
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: helpdesk
+  EnableExtraEndpoints:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+Conditions:
+  WithExtra: !Equals [!Ref EnableExtraEndpoints, "true"]
+
+Resources:
+  SsmEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssm"
+      SubnetIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetAId" }
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetBId" }
+      SecurityGroupIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-VpceSgId" }
+      PrivateDnsEnabled: true
+
+  SsmMessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssmmessages"
+      SubnetIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetAId" }
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetBId" }
+      SecurityGroupIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-VpceSgId" }
+      PrivateDnsEnabled: true
+
+  Ec2MessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ec2messages"
+      SubnetIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetAId" }
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetBId" }
+      SecurityGroupIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-VpceSgId" }
+      PrivateDnsEnabled: true
+
+  SecretsManagerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: WithExtra
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.secretsmanager"
+      SubnetIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetAId" }
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetBId" }
+      SecurityGroupIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-VpceSgId" }
+      PrivateDnsEnabled: true
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: WithExtra
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.logs"
+      SubnetIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetAId" }
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetBId" }
+      SecurityGroupIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-VpceSgId" }
+      PrivateDnsEnabled: true
+
+  MonitoringEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: WithExtra
+    Properties:
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.monitoring"
+      SubnetIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetAId" }
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetBId" }
+      SecurityGroupIds:
+        - { "Fn::ImportValue": !Sub "${ProjectName}-VpceSgId" }
+      PrivateDnsEnabled: true

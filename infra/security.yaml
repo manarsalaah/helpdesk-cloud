@@ -1,84 +1,156 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: HelpDesk Cloud L3 Security Groups
+Description: HelpDesk Cloud - L3 - Security Groups par couche (ALB public, frontend, LB interne, backend, RDS, endpoints)
+
+# Chaine de confiance : Internet(CloudFront) -> SG-ALB-pub -> SG-FE -> SG-ALB-int -> SG-BE -> SG-RDS
+# Chaque groupe n'accepte que le groupe de la couche precedente (jamais 0.0.0.0/0).
+# Sorties : regle par defaut (tout autorise) ; durcissement prevu au L6.
 
 Parameters:
   ProjectName:
     Type: String
     Default: helpdesk
-  AppPort:
+  FrontendPort:
+    Type: Number
+    Default: 3000
+    Description: Port Next.js
+  BackendPort:
+    Type: Number
+    Default: 3001
+    Description: Port NestJS
+  InternalAlbPort:
+    Type: Number
+    Default: 443
+    Description: Port du listener du LB interne
+  AlbPublicPort:
     Type: Number
     Default: 80
-  DemoCidr:
+    Description: Port d'entree CloudFront vers l'ALB public (UNE seule regle, voir la note sur la prefix list)
+  CloudFrontPrefixListId:
     Type: String
     Default: ""
+    Description: Prefix list geree com.amazonaws.global.cloudfront.origin-facing (trouvee par deploy.sh). Vide = aucune entree publique.
 
 Conditions:
-  HasDemoCidr: !Not [!Equals [!Ref DemoCidr, ""]]
+  HasCloudFrontPrefixList: !Not [!Equals [!Ref CloudFrontPrefixListId, ""]]
 
 Resources:
-  AlbSecurityGroup:
+  AlbPublicSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: ALB HTTP access
+      GroupDescription: ALB public - CloudFront uniquement
       VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 80
-          ToPort: 80
-          CidrIp: 0.0.0.0/0
-          Description: HTTP from Internet
       Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-alb-sg" }
+        - { Key: Name, Value: !Sub "${ProjectName}-sg-alb-pub" }
         - { Key: Project, Value: !Ref ProjectName }
 
-  AppSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupDescription: Application backend access
-      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: !Ref AppPort
-          ToPort: !Ref AppPort
-          SourceSecurityGroupId: !Ref AlbSecurityGroup
-          Description: Application traffic from ALB
-      Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-app-sg" }
-        - { Key: Project, Value: !Ref ProjectName }
-
-  AppDemoIngress:
+  # La prefix list CloudFront compte pour ~55 regles dans le quota (60 par SG) : une seule regle de ce type est possible.
+  AlbPublicFromCloudFront:
     Type: AWS::EC2::SecurityGroupIngress
-    Condition: HasDemoCidr
+    Condition: HasCloudFrontPrefixList
     Properties:
-      GroupId: !Ref AppSecurityGroup
+      GroupId: !Ref AlbPublicSecurityGroup
       IpProtocol: tcp
-      FromPort: !Ref AppPort
-      ToPort: !Ref AppPort
-      CidrIp: !Ref DemoCidr
-      Description: Temporary demo access
+      FromPort: !Ref AlbPublicPort
+      ToPort: !Ref AlbPublicPort
+      SourcePrefixListId: !Ref CloudFrontPrefixListId
+      Description: Depuis CloudFront (prefix list geree)
+
+  FrontendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Frontend Next.js - depuis ALB public
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: !Ref FrontendPort
+          ToPort: !Ref FrontendPort
+          SourceSecurityGroupId: !Ref AlbPublicSecurityGroup
+          Description: Next.js depuis SG-ALB-pub
+      Tags:
+        - { Key: Name, Value: !Sub "${ProjectName}-sg-fe" }
+        - { Key: Project, Value: !Ref ProjectName }
+
+  AlbInternalSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ALB interne - depuis le frontend
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: !Ref InternalAlbPort
+          ToPort: !Ref InternalAlbPort
+          SourceSecurityGroupId: !Ref FrontendSecurityGroup
+          Description: Appels API depuis SG-FE
+      Tags:
+        - { Key: Name, Value: !Sub "${ProjectName}-sg-alb-int" }
+        - { Key: Project, Value: !Ref ProjectName }
+
+  BackendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Backend NestJS - depuis ALB interne
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: !Ref BackendPort
+          ToPort: !Ref BackendPort
+          SourceSecurityGroupId: !Ref AlbInternalSecurityGroup
+          Description: NestJS depuis SG-ALB-int
+      Tags:
+        - { Key: Name, Value: !Sub "${ProjectName}-sg-be" }
+        - { Key: Project, Value: !Ref ProjectName }
 
   RdsSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: PostgreSQL database access
+      GroupDescription: PostgreSQL - depuis le backend uniquement
       VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 5432
           ToPort: 5432
-          SourceSecurityGroupId: !Ref AppSecurityGroup
-          Description: PostgreSQL from application
+          SourceSecurityGroupId: !Ref BackendSecurityGroup
+          Description: PostgreSQL depuis SG-BE
       Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-rds-sg" }
+        - { Key: Name, Value: !Sub "${ProjectName}-sg-rds" }
+        - { Key: Project, Value: !Ref ProjectName }
+
+  VpceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Endpoints interface (SSM, etc.) - HTTPS depuis frontend et backend
+      VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref FrontendSecurityGroup
+          Description: HTTPS depuis SG-FE
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref BackendSecurityGroup
+          Description: HTTPS depuis SG-BE
+      Tags:
+        - { Key: Name, Value: !Sub "${ProjectName}-sg-vpce" }
         - { Key: Project, Value: !Ref ProjectName }
 
 Outputs:
-  AlbSecurityGroupId:
-    Value: !Ref AlbSecurityGroup
-    Export: { Name: !Sub "${ProjectName}-AlbSgId" }
-  AppSecurityGroupId:
-    Value: !Ref AppSecurityGroup
-    Export: { Name: !Sub "${ProjectName}-AppSgId" }
-  RdsSecurityGroupId:
+  AlbPublicSgId:
+    Value: !Ref AlbPublicSecurityGroup
+    Export: { Name: !Sub "${ProjectName}-AlbPublicSgId" }
+  FrontendSgId:
+    Value: !Ref FrontendSecurityGroup
+    Export: { Name: !Sub "${ProjectName}-FrontendSgId" }
+  AlbInternalSgId:
+    Value: !Ref AlbInternalSecurityGroup
+    Export: { Name: !Sub "${ProjectName}-AlbInternalSgId" }
+  BackendSgId:
+    Value: !Ref BackendSecurityGroup
+    Export: { Name: !Sub "${ProjectName}-BackendSgId" }
+  RdsSgId:
     Value: !Ref RdsSecurityGroup
     Export: { Name: !Sub "${ProjectName}-RdsSgId" }
+  VpceSgId:
+    Value: !Ref VpceSecurityGroup
+    Export: { Name: !Sub "${ProjectName}-VpceSgId" }

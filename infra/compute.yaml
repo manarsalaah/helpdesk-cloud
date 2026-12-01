@@ -1,5 +1,10 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: HelpDesk Cloud - L3 - Premiere instance EC2 (serveur Node.js minimal, sous-reseau public)
+Description: HelpDesk Cloud - L3 - Premiere instance applicative (backend, sous-reseau prive, acces par Session Manager)
+
+# L'instance est dans le sous-reseau BACKEND A (aucune IP publique). Preuves pour la demo :
+#  - le User Data installe Node.js avec dnf : cela ne marche que si l'acces sortant (NAT) fonctionne ;
+#  - /egress repond avec l'IP publique du NAT ;
+#  - l'administration se fait par Session Manager (endpoints ssm / ssmmessages / ec2messages), sans SSH.
 
 Parameters:
   ProjectName:
@@ -14,7 +19,11 @@ Parameters:
   InstanceProfileName:
     Type: String
     Default: LabInstanceProfile
-    Description: Profil d'instance fourni par AWS Academy (permet SSM, CloudWatch, S3)
+    Description: Profil d'instance fourni par AWS Academy (permet SSM, CloudWatch, S3) ; le Lab interdit de creer des roles IAM
+  BackendPort:
+    Type: Number
+    Default: 3001
+    Description: Port NestJS
 
 Resources:
   FirstInstance:
@@ -22,9 +31,9 @@ Resources:
     Properties:
       InstanceType: !Ref InstanceType
       ImageId: !Ref AmiId
-      SubnetId: { "Fn::ImportValue": !Sub "${ProjectName}-PublicSubnetAId" }
+      SubnetId: { "Fn::ImportValue": !Sub "${ProjectName}-BackendSubnetAId" }
       SecurityGroupIds:
-        - { "Fn::ImportValue": !Sub "${ProjectName}-AppSgId" }
+        - { "Fn::ImportValue": !Sub "${ProjectName}-BackendSgId" }
       IamInstanceProfile: !Ref InstanceProfileName
       MetadataOptions:
         HttpTokens: required
@@ -37,10 +46,10 @@ Resources:
             Encrypted: true
             DeleteOnTermination: true
       Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-app-1" }
+        - { Key: Name, Value: !Sub "${ProjectName}-backend-1" }
         - { Key: Project, Value: !Ref ProjectName }
       UserData:
-        Fn::Base64: |
+        Fn::Base64: !Sub |
           #!/bin/bash
           set -e
           dnf install -y nodejs
@@ -62,11 +71,21 @@ Resources:
               res.writeHead(200, { "Content-Type": "application/json" });
               return res.end(JSON.stringify({ status: "ok" }));
             }
+            if (req.url === "/egress") {
+              try {
+                const ip = (await (await fetch("https://checkip.amazonaws.com")).text()).trim();
+                res.writeHead(200, { "Content-Type": "text/plain" });
+                return res.end("Sortie Internet via NAT, IP publique : " + ip + "\n");
+              } catch (e) {
+                res.writeHead(502, { "Content-Type": "text/plain" });
+                return res.end("Pas d'acces sortant : " + e.message + "\n");
+              }
+            }
             const id = await imds("instance-id");
             const az = await imds("placement/availability-zone");
             res.writeHead(200, { "Content-Type": "text/plain" });
             res.end("HelpDesk Cloud - instance " + id + " (" + az + ")\n");
-          }).listen(80);
+          }).listen(${BackendPort});
           JSEOF
           cat > /etc/systemd/system/helpdesk.service <<'SVCEOF'
           [Unit]
@@ -86,7 +105,8 @@ Resources:
 Outputs:
   InstanceId:
     Value: !Ref FirstInstance
-  PublicIp:
-    Value: !GetAtt FirstInstance.PublicIp
-  AppUrl:
-    Value: !Sub "http://${FirstInstance.PublicIp}/"
+  PrivateIp:
+    Value: !GetAtt FirstInstance.PrivateIp
+  SessionCommand:
+    Value: !Sub "aws ssm start-session --target ${FirstInstance}"
+    Description: Ouvrir un shell (ou utiliser la console Systems Manager > Session Manager), puis curl localhost:3001/health et /egress
