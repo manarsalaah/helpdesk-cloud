@@ -1,0 +1,210 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: HelpDesk Cloud L4 - ALB public, CloudFront, ALB interne et ASG multi-AZ frontend/backend
+Parameters:
+  ProjectName: {Type: String, Default: helpdesk}
+  InstanceType: {Type: String, Default: t3.micro}
+  InstanceProfileName: {Type: String, Default: LabInstanceProfile}
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  GitHubRepoZip: {Type: String, Default: https://github.com/manarsalaah/helpdesk-cloud/archive/refs/heads/main.zip}
+  FrontendPort: {Type: Number, Default: 3000}
+  BackendPort: {Type: Number, Default: 3001}
+Resources:
+  PublicAlb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${ProjectName}-public-alb'
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - {'Fn::ImportValue': !Sub '${ProjectName}-PublicSubnetAId'}
+        - {'Fn::ImportValue': !Sub '${ProjectName}-PublicSubnetBId'}
+      SecurityGroups: [{'Fn::ImportValue': !Sub '${ProjectName}-AlbPublicSgId'}]
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
+  FrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: {'Fn::ImportValue': !Sub '${ProjectName}-VpcId'}
+      Port: !Ref FrontendPort
+      Protocol: HTTP
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckPath: /
+      Matcher: {HttpCode: '200-399'}
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
+  PublicListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref PublicAlb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref FrontendTargetGroup}]
+  FrontendLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: {Name: !Ref InstanceProfileName}
+        SecurityGroupIds: [{'Fn::ImportValue': !Sub '${ProjectName}-FrontendSgId'}]
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeType: gp3, VolumeSize: 8, Encrypted: true, DeleteOnTermination: true}
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y nodejs npm unzip curl
+            mkdir -p /opt/helpdesk
+            cd /opt/helpdesk
+            curl -L '${GitHubRepoZip}' -o repo.zip
+            unzip -o repo.zip
+            SRC=$(find . -maxdepth 1 -type d -name 'helpdesk-cloud-*' | head -1)
+            ln -sfn "$SRC" /opt/helpdesk/source
+            cd /opt/helpdesk/source/app/frontend
+            npm install
+            npm run build
+            cat >/etc/systemd/system/helpdesk-frontend.service <<'UNIT'
+            [Unit]
+            Description=HelpDesk Next.js frontend
+            After=network-online.target
+            [Service]
+            WorkingDirectory=/opt/helpdesk/source/app/frontend
+            Environment=PORT=3000
+            Environment=HOSTNAME=0.0.0.0
+            ExecStart=/usr/bin/npm start
+            Restart=always
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+            systemctl daemon-reload
+            systemctl enable --now helpdesk-frontend
+  FrontendAsg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      MinSize: '2'
+      MaxSize: '4'
+      DesiredCapacity: '2'
+      VPCZoneIdentifier:
+        - {'Fn::ImportValue': !Sub '${ProjectName}-FrontendSubnetAId'}
+        - {'Fn::ImportValue': !Sub '${ProjectName}-FrontendSubnetBId'}
+      LaunchTemplate: {LaunchTemplateId: !Ref FrontendLaunchTemplate, Version: !GetAtt FrontendLaunchTemplate.LatestVersionNumber}
+      TargetGroupARNs: [!Ref FrontendTargetGroup]
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      Tags: [{Key: Project, Value: !Ref ProjectName, PropagateAtLaunch: true}]
+  InternalAlb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${ProjectName}-internal-alb'
+      Scheme: internal
+      Type: application
+      Subnets:
+        - {'Fn::ImportValue': !Sub '${ProjectName}-LbSubnetAId'}
+        - {'Fn::ImportValue': !Sub '${ProjectName}-LbSubnetBId'}
+      SecurityGroups: [{'Fn::ImportValue': !Sub '${ProjectName}-AlbInternalSgId'}]
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: {'Fn::ImportValue': !Sub '${ProjectName}-VpcId'}
+      Port: !Ref BackendPort
+      Protocol: HTTP
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckPath: /health
+      Matcher: {HttpCode: '200-399'}
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
+  InternalListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref InternalAlb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref BackendTargetGroup}]
+  BackendLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: {Name: !Ref InstanceProfileName}
+        SecurityGroupIds: [{'Fn::ImportValue': !Sub '${ProjectName}-BackendSgId'}]
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeType: gp3, VolumeSize: 10, Encrypted: true, DeleteOnTermination: true}
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y nodejs npm unzip curl
+            mkdir -p /opt/helpdesk
+            cd /opt/helpdesk
+            curl -L '${GitHubRepoZip}' -o repo.zip
+            unzip -o repo.zip
+            SRC=$(find . -maxdepth 1 -type d -name 'helpdesk-cloud-*' | head -1)
+            ln -sfn "$SRC" /opt/helpdesk/source
+            cd /opt/helpdesk/source/app/backend
+            npm ci
+            npm run build
+            cat >/etc/systemd/system/helpdesk-backend.service <<'UNIT'
+            [Unit]
+            Description=HelpDesk NestJS backend
+            After=network-online.target
+            [Service]
+            WorkingDirectory=/opt/helpdesk/source/app/backend
+            Environment=NODE_ENV=production
+            Environment=PORT=3001
+            Environment=DB_TYPE=postgres
+                        Environment=AWS_REGION=${AWS::Region}
+            ExecStart=/usr/bin/npm run start:prod
+            Restart=always
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+            systemctl daemon-reload
+            systemctl enable --now helpdesk-backend
+  BackendAsg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      MinSize: '2'
+      MaxSize: '4'
+      DesiredCapacity: '2'
+      VPCZoneIdentifier:
+        - {'Fn::ImportValue': !Sub '${ProjectName}-BackendSubnetAId'}
+        - {'Fn::ImportValue': !Sub '${ProjectName}-BackendSubnetBId'}
+      LaunchTemplate: {LaunchTemplateId: !Ref BackendLaunchTemplate, Version: !GetAtt BackendLaunchTemplate.LatestVersionNumber}
+      TargetGroupARNs: [!Ref BackendTargetGroup]
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 420
+      Tags: [{Key: Project, Value: !Ref ProjectName, PropagateAtLaunch: true}]
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${ProjectName} frontend distribution'
+        DefaultRootObject: ''
+        Origins:
+          - Id: HelpDeskPublicAlb
+            DomainName: !GetAtt PublicAlb.DNSName
+            CustomOriginConfig: {HTTPPort: 80, OriginProtocolPolicy: http-only, OriginSSLProtocols: [TLSv1.2]}
+        DefaultCacheBehavior:
+          TargetOriginId: HelpDeskPublicAlb
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          ForwardedValues: {QueryString: true, Cookies: {Forward: all}, Headers: ['*']}
+        PriceClass: PriceClass_100
+        HttpVersion: http2
+        IPV6Enabled: true
+Outputs:
+  PublicAlbDns: {Value: !GetAtt PublicAlb.DNSName}
+  CloudFrontDomain: {Value: !GetAtt CloudFrontDistribution.DomainName}
+  FrontendAsgName: {Value: !Ref FrontendAsg}
+  InternalAlbDns: {Value: !GetAtt InternalAlb.DNSName}
+  BackendAsgName: {Value: !Ref BackendAsg}

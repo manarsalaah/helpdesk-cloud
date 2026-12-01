@@ -18,7 +18,7 @@ export const getDatabaseConfig = (): TypeOrmModuleOptions => {
       database: process.env.DB_NAME || 'helpdesk',
       ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
       entities: [User, Category, Ticket, Comment, Attachment],
-      synchronize: true, // Auto-create schema in development/demo
+      synchronize: process.env.DB_SYNCHRONIZE === 'true' && process.env.NODE_ENV !== 'production', // Use migrations in production
       logging: process.env.NODE_ENV === 'development',
     };
   }
@@ -27,7 +27,7 @@ export const getDatabaseConfig = (): TypeOrmModuleOptions => {
     type: 'sqlite',
     database: process.env.DB_FILE || 'helpdesk.sqlite',
     entities: [User, Category, Ticket, Comment, Attachment],
-    synchronize: true,
+    synchronize: process.env.DB_SYNCHRONIZE !== 'false',
     logging: false,
   };
 };

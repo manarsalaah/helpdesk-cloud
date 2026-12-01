@@ -1,32 +1,24 @@
-# Stratégie d'état de l'infrastructure (IaC)
+# Stratégie d’état de l’infrastructure (IaC)
 
-## Outil et principe
+L’infrastructure est décrite avec CloudFormation : AWS conserve l’état de chaque pile (aucun fichier Terraform state à stocker). Les piles communiquent par exports/imports `Fn::ImportValue`.
 
-L'infrastructure est décrite en **CloudFormation**, une pile par module (`infra/*.yaml`). Il n'y a **aucun fichier d'état à stocker, verrouiller ou partager** : AWS conserve l'état de chaque pile (ressources créées, paramètres, sorties). C'est la différence avec Terraform, où il faudrait un backend distant (S3 + verrou).
+| Ordre | Pile | Fichier | Contenu |
+|---:|---|---|---|
+| 1 | `helpdesk-network` | `network.yaml` | VPC, 10 sous-réseaux, IGW, NAT, routes, S3 Gateway Endpoint |
+| 2 | `helpdesk-nacl` | `nacl.yaml` | NACL par couche |
+| 3 | `helpdesk-security` | `security.yaml` | SG par couche |
+| 4 | `helpdesk-endpoints` | `endpoints.yaml` | Endpoints SSM et options |
+| 5 | `helpdesk-compute` | `compute.yaml` | Instance de validation L3 |
+| 6 | `helpdesk-l5-data` | `l5-data.yaml` | RDS privé Multi-AZ, secret DB, bucket S3 |
+| 7 | `helpdesk-l4-application` | `l4-application.yaml` | CloudFront, ALB public/interne, ASG multi-AZ |
 
-## Modules et dépendances
-
-| Ordre | Pile | Fichier | Contenu | Dépend de |
-| --- | --- | --- | --- | --- |
-| 1 | `helpdesk-network` | `network.yaml` | VPC, 10 sous-réseaux, IGW, NAT, tables de routage, endpoint S3 | — |
-| 2 | `helpdesk-nacl` | `nacl.yaml` | 5 NACL (une par couche) et leurs règles | network |
-| 3 | `helpdesk-security` | `security.yaml` | Security Groups par couche | network |
-| 4 | `helpdesk-endpoints` | `endpoints.yaml` | Endpoints d'interface SSM (+ options) | network, security |
-| 5 | `helpdesk-compute` | `compute.yaml` | Instance backend (L3) | network, security |
-
-Les piles communiquent par **exports** (`Fn::ImportValue`). Une pile exportée ne peut pas être supprimée tant qu'une autre l'utilise : l'ordre de `scripts/destroy.sh` est donc l'inverse du déploiement. Les prochaines piles (ALB, Auto Scaling, RDS, CloudFront) s'ajouteront de la même façon.
+L5 est créé avant L4 dans le script pour préparer les ressources de données avant les instances applicatives. La présentation pédagogique reste L3 puis L4 puis L5.
 
 ## Cycle de vie
+- Déployer : `CONFIRM_DEPLOY=YES bash scripts/deploy.sh` après validation des coûts et quotas.
+- Détecter une dérive : console CloudFormation > pile > Detect drift.
+- Détruire : `CONFIRM_DESTROY=YES bash scripts/destroy.sh`. L’ordre est inverse des dépendances.
+- RDS utilise `DeletionPolicy: Snapshot` : le snapshot est conservé et peut continuer à générer des frais.
 
-- **Déployer** : `./scripts/deploy.sh`. `aws cloudformation deploy` calcule un *change set* (aperçu des changements) puis l'applique ; relancer le script sans changement ne modifie rien (idempotent).
-- **Modifier** : éditer le YAML, relancer `deploy.sh`. Les changements qui remplacent une ressource sont visibles dans le change set.
-- **Détecter une dérive** (ressource modifiée à la main dans la console) : console CloudFormation > pile > *Detect drift*.
-- **Détruire** : `./scripts/destroy.sh`, puis vérification des ressources facturées à l'heure (instances, NAT, endpoints, load balancers, RDS, adresses IP élastiques).
-- **Reconstruire depuis zéro** (livrable L5) : `destroy.sh` puis `deploy.sh`, sans aucune étape manuelle.
-
-## Règles du dépôt
-
-- Aucun secret dans les templates ni dans Git (mots de passe et clés : Secrets Manager, L5).
-- Tous les paramètres ont une valeur par défaut ; les variantes passent par des variables d'environnement de `deploy.sh` (`NAT_MODE`, `EXTRA_ENDPOINTS`).
-- Contraintes du Learner Lab : pas de création de rôle IAM (le profil `LabInstanceProfile` existant est réutilisé), région `us-east-1`.
-- Les identifiants AWS Academy expirent à chaque session mais les piles restent dans le compte : un `destroy.sh` reste possible après rechargement des identifiants.
+## Contraintes
+Le profil `LabInstanceProfile` est fourni par AWS Academy. Le dépôt ne modifie pas le rôle IAM Academy. Vérifier les permissions réellement attachées au profil avant d'utiliser S3 ou Secrets Manager depuis EC2. Les templates doivent être validés par `cfn-lint` puis par un déploiement réel ; les quotas Academy peuvent bloquer NAT régional, CloudFront, ALB ou RDS Multi-AZ.
