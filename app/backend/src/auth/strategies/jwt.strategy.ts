@@ -1,28 +1,33 @@
+
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { User } from '../../database/entities/user.entity';
+import { Utilisateur } from '../../database/entities-v2/utilisateur.entity';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
-    @InjectRepository(User)
-    private readonly userRepo: Repository<User>,
+    @InjectRepository(Utilisateur)
+    private readonly userRepo: Repository<Utilisateur>,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: process.env.JWT_SECRET || 'helpdesk-cloud-secret-jwt-key-2026-production',
+      secretOrKey: process.env.JWT_SECRET!,
     });
   }
 
-  async validate(payload: { sub: string; email: string; role: string }) {
-    const user = await this.userRepo.findOne({ where: { id: payload.sub } });
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException('Utilisateur inactif ou introuvable');
+  async validate(payload: { sub: string }) {
+    const user = await this.userRepo.findOne({
+      where: { id: payload.sub },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('Utilisateur introuvable');
     }
+
     return user;
   }
 }

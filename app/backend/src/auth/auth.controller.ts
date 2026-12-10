@@ -1,9 +1,9 @@
-import { Controller, Post, Body, Get, UseGuards } from '@nestjs/common';
-import { AuthService } from './auth.service';
+
+import { Controller, Post, Body, Get, UseGuards } from '@nestjs/common';import { AuthService } from './auth.service';
 import { Public } from './decorators/public.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
+import { Utilisateur } from '../database/entities-v2/utilisateur.entity';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
-import { User } from '../database/entities/user.entity';
 
 @Controller('auth')
 export class AuthController {
@@ -12,41 +12,22 @@ export class AuthController {
   @Public()
   @Post('login')
   async login(@Body() body: { email: string; password: string }) {
-    const user = await this.authService.validateUser(body.email, body.password);
+    const user = await this.authService.validateUser(
+      body.email,
+      body.password,
+    );
+
     return this.authService.login(user);
   }
 
-  @Public()
-  @Post('register')
-  async register(
-    @Body()
-    body: {
-      email: string;
-      password: string;
-      firstName: string;
-      lastName: string;
-      department?: string;
-    },
-  ) {
-    return this.authService.register(body);
-  }
-
-  @Public()
-  @Get('demo-accounts')
-  getDemoAccounts() {
-    return this.authService.getDemoAccounts();
+  @Post('logout')
+  logout() {
+    return { message: 'Déconnexion réussie' };
   }
 
   @UseGuards(JwtAuthGuard)
-  @Get('profile')
-  getProfile(@CurrentUser() user: User) {
-    return {
-      id: user.id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      role: user.role,
-      department: user.department,
-    };
+  @Get('me')
+  getMe(@CurrentUser() user: Utilisateur) {
+    return this.authService.toSafeUser(user);
   }
 }

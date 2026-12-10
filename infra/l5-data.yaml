@@ -64,7 +64,7 @@ Resources:
     Properties:
       DBInstanceIdentifier: !Sub '${ProjectName}-postgres'
       Engine: postgres
-      EngineVersion: '16.4'
+      EngineVersion: '18.3'
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: !Ref DbAllocatedStorage
       StorageType: gp3

@@ -1,320 +1,542 @@
+
 import {
   Injectable,
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Like, In, FindOptionsWhere } from 'typeorm';
-import { Ticket, TicketStatus, TicketPriority } from '../database/entities/ticket.entity';
-import { User, UserRole } from '../database/entities/user.entity';
-import { Category } from '../database/entities/category.entity';
-import { Comment, CommentType } from '../database/entities/comment.entity';
-import { Attachment } from '../database/entities/attachment.entity';
+import { DataSource, Repository } from 'typeorm';
+import { createReadStream, existsSync } from 'fs';
+import { basename, join } from 'path';
+import { StreamableFile } from '@nestjs/common';
+
+import { Ticket } from '../database/entities-v2/ticket.entity';
+import { Utilisateur } from '../database/entities-v2/utilisateur.entity';
+import { Categorie } from '../database/entities-v2/categorie.entity';
+import { Commentaire } from '../database/entities-v2/commentaire.entity';
+import { HistoriqueTicket } from '../database/entities-v2/historique-ticket.entity';
+import { PieceJointe } from '../database/entities-v2/piece-jointe.entity';
+import {
+  RoleUtilisateur,
+  EtatTicket,
+  Priorite,
+} from '../database/entities-v2/enums';
 
 @Injectable()
 export class TicketsService {
   constructor(
     @InjectRepository(Ticket)
     private readonly ticketRepo: Repository<Ticket>,
-    @InjectRepository(Comment)
-    private readonly commentRepo: Repository<Comment>,
-    @InjectRepository(Category)
-    private readonly categoryRepo: Repository<Category>,
-    @InjectRepository(User)
-    private readonly userRepo: Repository<User>,
-    @InjectRepository(Attachment)
-    private readonly attachmentRepo: Repository<Attachment>,
+
+    @InjectRepository(Commentaire)
+    private readonly commentaireRepo: Repository<Commentaire>,
+
+    @InjectRepository(Categorie)
+    private readonly categorieRepo: Repository<Categorie>,
+
+    @InjectRepository(Utilisateur)
+    private readonly utilisateurRepo: Repository<Utilisateur>,
+
+    @InjectRepository(PieceJointe)
+    private readonly pieceJointeRepo: Repository<PieceJointe>,
+
+    @InjectRepository(HistoriqueTicket)
+    private readonly historiqueRepo: Repository<HistoriqueTicket>,
+
+    private readonly dataSource: DataSource,
   ) {}
 
-  private calculateSla(priority: TicketPriority): Date {
-    const now = new Date();
-    const hoursMap: Record<TicketPriority, number> = {
-      [TicketPriority.URGENTE]: 4,
-      [TicketPriority.HAUTE]: 24,
-      [TicketPriority.MOYENNE]: 48,
-      [TicketPriority.BASSE]: 72,
-    };
-    const hours = hoursMap[priority] || 48;
-    return new Date(now.getTime() + hours * 3600 * 1000);
+  private async getTicket(id: string): Promise<Ticket> {
+    const ticket = await this.ticketRepo.findOne({
+      where: { id },
+      relations: ['categorie', 'createur', 'technicienAssigne'],
+    });
+
+    if (!ticket) {
+      throw new NotFoundException('Ticket introuvable');
+    }
+
+    return ticket;
   }
 
-  private async generateTicketNumber(): Promise<string> {
-    const count = await this.ticketRepo.count();
-    return `TICK-${1000 + count + 1}`;
+  private checkAccess(ticket: Ticket, user: Utilisateur): void {
+    if (user.role === RoleUtilisateur.ADMINISTRATEUR) return;
+
+    if (
+      user.role === RoleUtilisateur.UTILISATEUR &&
+      ticket.createur.id !== user.id
+    ) {
+      throw new ForbiddenException('Accès non autorisé à ce ticket');
+    }
+
+    if (
+      user.role === RoleUtilisateur.TECHNICIEN &&
+      ticket.technicienAssigne?.id !== user.id
+    ) {
+      throw new ForbiddenException('Accès réservé au technicien assigné à ce ticket');
+    }
   }
 
-  async findAll(query: {
-    status?: TicketStatus;
-    priority?: TicketPriority;
-    categoryId?: string;
-    assignedToId?: string;
-    createdById?: string;
-    search?: string;
-    my?: boolean;
-    currentUser?: User;
-  }) {
+  private async addHistory(
+    manager: any,
+    ticket: Ticket,
+    oldState: EtatTicket,
+    newState: EtatTicket,
+    commentaire?: string,
+  ): Promise<void> {
+    const historyRepo = manager.getRepository(HistoriqueTicket);
+
+    await historyRepo.save(
+      historyRepo.create({
+        ticket,
+        ancienEtat: oldState,
+        nouvelEtat: newState,
+        commentaire: commentaire || null,
+        dateAction: new Date(),
+      }),
+    );
+  }
+
+  async findAll(
+    user: Utilisateur,
+    filters: {
+      etat?: EtatTicket;
+      priorite?: Priorite;
+      categorieId?: string;
+      search?: string;
+    } = {},
+  ) {
     const qb = this.ticketRepo
       .createQueryBuilder('ticket')
-      .leftJoinAndSelect('ticket.category', 'category')
-      .leftJoinAndSelect('ticket.createdBy', 'createdBy')
-      .leftJoinAndSelect('ticket.assignedTo', 'assignedTo')
-      .leftJoinAndSelect('ticket.attachments', 'attachments')
-      .orderBy('ticket.createdAt', 'DESC');
+      .leftJoinAndSelect('ticket.categorie', 'categorie')
+      .leftJoinAndSelect('ticket.createur', 'createur')
+      .leftJoinAndSelect('ticket.technicienAssigne', 'technicien')
+      .orderBy('ticket.dateCreation', 'DESC');
 
-    if (query.status) {
-      qb.andWhere('ticket.status = :status', { status: query.status });
+    if (user.role === RoleUtilisateur.UTILISATEUR) {
+      qb.andWhere('createur.id = :userId', { userId: user.id });
+    } else if (user.role === RoleUtilisateur.TECHNICIEN) {
+      qb.andWhere('technicien.id = :userId', { userId: user.id });
     }
 
-    if (query.priority) {
-      qb.andWhere('ticket.priority = :priority', { priority: query.priority });
+    if (filters.etat) {
+      qb.andWhere('ticket.etat = :etat', { etat: filters.etat });
     }
 
-    if (query.categoryId) {
-      qb.andWhere('ticket.categoryId = :categoryId', { categoryId: query.categoryId });
+    if (filters.priorite) {
+      qb.andWhere('ticket.priorite = :priorite', {
+        priorite: filters.priorite,
+      });
     }
 
-    if (query.assignedToId) {
-      qb.andWhere('ticket.assignedToId = :assignedToId', { assignedToId: query.assignedToId });
+    if (filters.categorieId) {
+      qb.andWhere('categorie.id = :categorieId', {
+        categorieId: filters.categorieId,
+      });
     }
 
-    if (query.createdById) {
-      qb.andWhere('ticket.createdById = :createdById', { createdById: query.createdById });
-    }
-
-    if (query.my && query.currentUser) {
-      if (query.currentUser.role === UserRole.TECHNICIAN) {
-        qb.andWhere('ticket.assignedToId = :me', { me: query.currentUser.id });
-      } else {
-        qb.andWhere('ticket.createdById = :me', { me: query.currentUser.id });
-      }
-    }
-
-    if (query.search) {
+    if (filters.search) {
       qb.andWhere(
-        '(LOWER(ticket.title) LIKE LOWER(:search) OR LOWER(ticket.description) LIKE LOWER(:search) OR LOWER(ticket.ticketNumber) LIKE LOWER(:search))',
-        { search: `%${query.search}%` },
+        '(LOWER(ticket.titre) LIKE LOWER(:search) OR LOWER(ticket.description) LIKE LOWER(:search))',
+        { search: `%${filters.search}%` },
       );
     }
 
     return qb.getMany();
   }
 
-  async findOne(id: string) {
-    const ticket = await this.ticketRepo.findOne({
-      where: [{ id }, { ticketNumber: id }],
-      relations: ['category', 'createdBy', 'assignedTo', 'attachments'],
-    });
+  async findMine(user: Utilisateur) {
+    const qb = this.ticketRepo
+      .createQueryBuilder('ticket')
+      .leftJoinAndSelect('ticket.categorie', 'categorie')
+      .leftJoinAndSelect('ticket.createur', 'createur')
+      .leftJoinAndSelect('ticket.technicienAssigne', 'technicien')
+      .orderBy('ticket.dateCreation', 'DESC');
 
-    if (!ticket) {
-      throw new NotFoundException(`Incident #${id} non trouvé`);
+    if (user.role === RoleUtilisateur.TECHNICIEN) {
+      qb.where('technicien.id = :userId', { userId: user.id });
+    } else if (user.role === RoleUtilisateur.UTILISATEUR) {
+      qb.where('createur.id = :userId', { userId: user.id });
     }
 
-    const comments = await this.commentRepo.find({
-      where: { ticketId: ticket.id },
-      relations: ['author'],
-      order: { createdAt: 'ASC' },
+    return qb.getMany();
+  }
+
+  async addAttachment(id: string, user: Utilisateur, file: Express.Multer.File) {
+    const ticket = await this.getTicket(id);
+    this.checkAccess(ticket, user);
+    if (!file) throw new BadRequestException('Aucun fichier reçu');
+
+    const attachment = this.pieceJointeRepo.create({
+      nomFichier: file.originalname,
+      typeMime: file.mimetype,
+      taille: file.size,
+      cleS3: `tickets/${file.filename}`,
+      ticket,
     });
+    await this.pieceJointeRepo.save(attachment);
+    return this.findOne(id, user);
+  }
+
+  async downloadAttachment(id: string, pieceId: string, user: Utilisateur) {
+    const ticket = await this.getTicket(id);
+    this.checkAccess(ticket, user);
+    const attachment = await this.pieceJointeRepo.findOne({
+      where: { id: pieceId, ticket: { id } },
+    });
+    if (!attachment) throw new NotFoundException('Pièce jointe introuvable');
+
+    const safeName = basename(attachment.cleS3);
+    const filePath = join(process.cwd(), 'uploads', 'tickets', safeName);
+    if (!existsSync(filePath)) throw new NotFoundException('Fichier introuvable sur le serveur');
+
+    return {
+      file: new StreamableFile(createReadStream(filePath)),
+      name: attachment.nomFichier,
+      mime: attachment.typeMime,
+    };
+  }
+
+  async findOne(id: string, user: Utilisateur) {
+    const ticket = await this.getTicket(id);
+    this.checkAccess(ticket, user);
+
+    const [commentaires, piecesJointes, historique] = await Promise.all([
+      this.commentaireRepo.find({
+        where: { ticket: { id: ticket.id } },
+        relations: ['auteur'],
+        order: { dateCreation: 'ASC' },
+      }),
+      this.pieceJointeRepo.find({
+        where: { ticket: { id: ticket.id } },
+      }),
+      this.historiqueRepo.find({
+        where: { ticket: { id: ticket.id } },
+        order: { dateAction: 'ASC' },
+      }),
+    ]);
 
     return {
       ...ticket,
-      comments,
+      commentaires,
+      piecesJointes,
+      historique,
     };
   }
 
   async create(
-    user: User,
+    user: Utilisateur,
     data: {
-      title: string;
+      titre: string;
       description: string;
-      categoryId?: string;
-      priority?: TicketPriority;
+      categorieId: string;
+      priorite?: Priorite;
     },
   ) {
-    const ticketNumber = await this.generateTicketNumber();
-    const priority = data.priority || TicketPriority.MOYENNE;
-    const slaDeadline = this.calculateSla(priority);
+    if (!data.titre?.trim() || !data.description?.trim()) {
+      throw new BadRequestException(
+        'Le titre et la description sont obligatoires',
+      );
+    }
 
-    let category: Category | null = null;
-    if (data.categoryId) {
-      category = await this.categoryRepo.findOne({ where: { id: data.categoryId } });
+    if (!data.categorieId) {
+      throw new BadRequestException('Une catégorie est obligatoire');
+    }
+
+    const categorie = await this.categorieRepo.findOne({
+      where: { id: data.categorieId },
+    });
+
+    if (!categorie) {
+      throw new NotFoundException('Catégorie introuvable');
     }
 
     const ticket = this.ticketRepo.create({
-      ticketNumber,
-      title: data.title,
-      description: data.description,
-      status: TicketStatus.NOUVEAU,
-      priority,
-      category: category || undefined,
-      createdBy: user,
-      slaDeadline,
+      titre: data.titre.trim(),
+      description: data.description.trim(),
+      priorite: data.priorite || Priorite.MOYENNE,
+      etat: EtatTicket.OUVERT,
+      createur: user,
+      categorie,
     });
 
     const savedTicket = await this.ticketRepo.save(ticket);
 
-    // Initial log activity
-    await this.commentRepo.save(
-      this.commentRepo.create({
-        ticket: savedTicket,
-        author: user,
-        type: CommentType.STATUS_CHANGE,
-        content: `Incident créé avec le statut NOUVEAU et priorité ${priority}`,
-        oldValue: '',
-        newValue: TicketStatus.NOUVEAU,
-      }),
-    );
-
-    return this.findOne(savedTicket.id);
+    return this.findOne(savedTicket.id, user);
   }
 
-  async updateStatus(
+  async approuver(id: string, user: Utilisateur) {
+    if (user.role !== RoleUtilisateur.ADMINISTRATEUR) {
+      throw new ForbiddenException(
+        'Seul un administrateur peut approuver un ticket',
+      );
+    }
+
+    const ticket = await this.getTicket(id);
+
+    if (ticket.etat !== EtatTicket.OUVERT) {
+      throw new ConflictException(
+        'Seul un ticket ouvert peut être approuvé',
+      );
+    }
+
+    const oldState = ticket.etat;
+
+    await this.dataSource.transaction(async (manager) => {
+      ticket.etat = EtatTicket.APPROUVE;
+      await manager.save(Ticket, ticket);
+
+      await this.addHistory(
+        manager,
+        ticket,
+        oldState,
+        EtatTicket.APPROUVE,
+        'Ticket approuvé par l’administrateur',
+      );
+    });
+
+    return this.findOne(id, user);
+  }
+
+  async prendreEnCharge(id: string, user: Utilisateur) {
+    if (user.role !== RoleUtilisateur.TECHNICIEN) {
+      throw new ForbiddenException(
+        'Seul un technicien peut démarrer le traitement',
+      );
+    }
+
+    const ticket = await this.getTicket(id);
+
+    if (ticket.technicienAssigne?.id !== user.id) {
+      throw new ForbiddenException(
+        'Vous ne pouvez démarrer que les tickets qui vous sont assignés',
+      );
+    }
+
+    if (
+      ticket.etat !== EtatTicket.OUVERT &&
+      ticket.etat !== EtatTicket.APPROUVE
+    ) {
+      throw new ConflictException(
+        'Ce ticket ne peut pas être pris en charge dans son état actuel',
+      );
+    }
+
+    const oldState = ticket.etat;
+
+    await this.dataSource.transaction(async (manager) => {
+      ticket.etat = EtatTicket.EN_COURS;
+      await manager.save(Ticket, ticket);
+
+      await this.addHistory(
+        manager,
+        ticket,
+        oldState,
+        EtatTicket.EN_COURS,
+        'Traitement démarré par le technicien assigné',
+      );
+    });
+
+    return this.findOne(id, user);
+  }
+
+  async assigner(
     id: string,
-    user: User,
-    status: TicketStatus,
-    resolutionNotes?: string,
+    user: Utilisateur,
+    technicienId: string,
   ) {
-    const ticket = await this.findOne(id);
-    const oldStatus = ticket.status;
-
-    if (oldStatus === status) {
-      return ticket;
+    if (user.role !== RoleUtilisateur.ADMINISTRATEUR) {
+      throw new ForbiddenException('Action réservée à l’administrateur');
     }
 
-    ticket.status = status;
+    const ticket = await this.getTicket(id);
 
-    if (status === TicketStatus.RESOLU) {
-      ticket.resolvedAt = new Date();
-      if (resolutionNotes) {
-        ticket.resolutionNotes = resolutionNotes;
-      }
-    } else if (status === TicketStatus.FERME) {
-      ticket.closedAt = new Date();
-    }
+    const technicien = await this.utilisateurRepo.findOne({
+      where: {
+        id: technicienId,
+        role: RoleUtilisateur.TECHNICIEN,
+      },
+    });
 
-    await this.ticketRepo.save(ticket);
-
-    // Activity log
-    await this.commentRepo.save(
-      this.commentRepo.create({
-        ticketId: ticket.id,
-        author: user,
-        type: CommentType.STATUS_CHANGE,
-        content: `Statut mis à jour : ${oldStatus} → ${status}${
-          resolutionNotes ? ` (Solution : ${resolutionNotes})` : ''
-        }`,
-        oldValue: oldStatus,
-        newValue: status,
-      }),
-    );
-
-    return this.findOne(ticket.id);
-  }
-
-  async assign(id: string, user: User, technicianId: string) {
-    const ticket = await this.findOne(id);
-    const technician = await this.userRepo.findOne({ where: { id: technicianId } });
-
-    if (!technician) {
+    if (!technicien) {
       throw new NotFoundException('Technicien introuvable');
     }
 
-    const oldTechName = ticket.assignedTo
-      ? `${ticket.assignedTo.firstName} ${ticket.assignedTo.lastName}`
-      : 'Non assigné';
+    ticket.technicienAssigne = technicien;
+    await this.ticketRepo.save(ticket);
 
-    ticket.assignedTo = technician;
-    if (ticket.status === TicketStatus.NOUVEAU) {
-      ticket.status = TicketStatus.EN_COURS;
+    return this.findOne(id, user);
+  }
+
+  async updatePriorite(
+    id: string,
+    user: Utilisateur,
+    priorite: Priorite,
+  ) {
+    const ticket = await this.getTicket(id);
+    this.checkAccess(ticket, user);
+
+    if (
+      user.role !== RoleUtilisateur.ADMINISTRATEUR &&
+      !(
+        user.role === RoleUtilisateur.TECHNICIEN &&
+        ticket.technicienAssigne?.id === user.id
+      )
+    ) {
+      throw new ForbiddenException('Modification non autorisée');
     }
 
+    ticket.priorite = priorite;
     await this.ticketRepo.save(ticket);
 
-    const newTechName = `${technician.firstName} ${technician.lastName}`;
-    await this.commentRepo.save(
-      this.commentRepo.create({
-        ticketId: ticket.id,
-        author: user,
-        type: CommentType.ASSIGNMENT,
-        content: `Ticket assigné à ${newTechName} (précédemment : ${oldTechName})`,
-        oldValue: oldTechName,
-        newValue: newTechName,
-      }),
-    );
-
-    return this.findOne(ticket.id);
+    return this.findOne(id, user);
   }
 
-  async updatePriority(id: string, user: User, priority: TicketPriority) {
-    const ticket = await this.findOne(id);
-    const oldPriority = ticket.priority;
-
-    ticket.priority = priority;
-    ticket.slaDeadline = this.calculateSla(priority);
-
-    await this.ticketRepo.save(ticket);
-
-    await this.commentRepo.save(
-      this.commentRepo.create({
-        ticketId: ticket.id,
-        author: user,
-        type: CommentType.PRIORITY_CHANGE,
-        content: `Priorité modifiée : ${oldPriority} → ${priority}`,
-        oldValue: oldPriority,
-        newValue: priority,
-      }),
-    );
-
-    return this.findOne(ticket.id);
-  }
-
-  async addComment(
+  async ajouterCommentaire(
     id: string,
-    user: User,
-    data: { content: string; isTechnicalNote?: boolean },
+    user: Utilisateur,
+    contenu: string,
   ) {
-    const ticket = await this.findOne(id);
+    const ticket = await this.getTicket(id);
+    this.checkAccess(ticket, user);
 
-    const comment = this.commentRepo.create({
-      ticketId: ticket.id,
-      author: user,
-      type: data.isTechnicalNote ? CommentType.TECHNICAL_NOTE : CommentType.COMMENT,
-      content: data.content,
+    if (!contenu?.trim()) {
+      throw new BadRequestException('Le commentaire ne peut pas être vide');
+    }
+
+    const commentaire = this.commentaireRepo.create({
+      contenu: contenu.trim(),
+      ticket,
+      auteur: user,
     });
 
-    await this.commentRepo.save(comment);
+    await this.commentaireRepo.save(commentaire);
 
-    return this.findOne(ticket.id);
+    return this.findOne(id, user);
   }
 
-  async addAttachment(
-    id: string,
-    file: {
-      originalname: string;
-      filename: string;
-      size: number;
-      mimetype: string;
-      path: string;
-      s3Key?: string;
-    },
-  ) {
-    const ticket = await this.findOne(id);
+  async cloturer(id: string, user: Utilisateur) {
+    const ticket = await this.getTicket(id);
 
-    const fileUrl = file.s3Key
-      ? `https://${process.env.S3_BUCKET_NAME}.s3.${process.env.AWS_REGION || 'us-east-1'}.amazonaws.com/${file.s3Key}`
-      : `/uploads/${file.filename}`;
+    if (ticket.createur.id !== user.id) {
+      throw new ForbiddenException(
+        'Seul le créateur du ticket peut le clôturer',
+      );
+    }
 
-    const attachment = this.attachmentRepo.create({
-      ticketId: ticket.id,
-      fileName: file.originalname,
-      fileUrl,
-      fileSize: file.size,
-      mimeType: file.mimetype,
-      s3Key: file.s3Key,
+    if (ticket.etat !== EtatTicket.RESOLU) {
+      throw new ConflictException(
+        'Seul un ticket résolu peut être clôturé',
+      );
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      ticket.etat = EtatTicket.CLOS;
+      await manager.save(Ticket, ticket);
+
+      await this.addHistory(
+        manager,
+        ticket,
+        EtatTicket.RESOLU,
+        EtatTicket.CLOS,
+        'Ticket clôturé par son créateur',
+      );
     });
 
-    await this.attachmentRepo.save(attachment);
+    return this.findOne(id, user);
+  }
 
-    return this.findOne(ticket.id);
+  async rouvrir(id: string, user: Utilisateur) {
+    const ticket = await this.getTicket(id);
+
+    if (ticket.createur.id !== user.id) {
+      throw new ForbiddenException(
+        'Seul le créateur du ticket peut le rouvrir',
+      );
+    }
+
+    if (
+      ticket.etat !== EtatTicket.RESOLU &&
+      ticket.etat !== EtatTicket.CLOS
+    ) {
+      throw new ConflictException('Ce ticket ne peut pas être rouvert');
+    }
+
+    const oldState = ticket.etat;
+
+    await this.dataSource.transaction(async (manager) => {
+      ticket.etat = EtatTicket.OUVERT;
+      ticket.technicienAssigne = null as any;
+
+      await manager.save(Ticket, ticket);
+
+      await this.addHistory(
+        manager,
+        ticket,
+        oldState,
+        EtatTicket.OUVERT,
+        'Ticket rouvert par son créateur',
+      );
+    });
+
+    return this.findOne(id, user);
+  }
+
+  async resoudre(
+    id: string,
+    user: Utilisateur,
+    commentaire?: string,
+  ) {
+    const ticket = await this.getTicket(id);
+
+    if (
+      user.role !== RoleUtilisateur.TECHNICIEN ||
+      ticket.technicienAssigne?.id !== user.id
+    ) {
+      throw new ForbiddenException(
+        'Seul le technicien assigné peut résoudre ce ticket',
+      );
+    }
+
+    if (ticket.etat !== EtatTicket.EN_COURS) {
+      throw new ConflictException(
+        'Seul un ticket en cours peut être résolu',
+      );
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      ticket.etat = EtatTicket.RESOLU;
+      await manager.save(Ticket, ticket);
+
+      await this.addHistory(
+        manager,
+        ticket,
+        EtatTicket.EN_COURS,
+        EtatTicket.RESOLU,
+        commentaire || 'Ticket résolu',
+      );
+    });
+
+    return this.findOne(id, user);
+  }
+
+  async historique(id: string, user: Utilisateur) {
+    const ticket = await this.getTicket(id);
+    this.checkAccess(ticket, user);
+
+    return this.historiqueRepo.find({
+      where: { ticket: { id: ticket.id } },
+      order: { dateAction: 'ASC' },
+    });
+  }
+
+  async findFile() {
+    return this.ticketRepo.find({
+      where: { etat: EtatTicket.OUVERT },
+      relations: ['categorie', 'createur', 'technicienAssigne'],
+      order: { dateCreation: 'ASC' },
+    });
   }
 }

@@ -1,3 +1,4 @@
+
 import {
   Controller,
   Get,
@@ -12,57 +13,40 @@ import { CategoriesService } from './categories.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
-import { Public } from '../auth/decorators/public.decorator';
-import { UserRole } from '../database/entities/user.entity';
+import { RoleUtilisateur } from '../database/entities-v2/enums';
 
 @Controller('categories')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class CategoriesController {
   constructor(private readonly categoriesService: CategoriesService) {}
 
-  @Public()
   @Get()
   findAll() {
     return this.categoriesService.findAll();
   }
 
-  @Public()
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.categoriesService.findOne(id);
   }
 
   @Post()
-  @Roles(UserRole.ADMIN)
-  create(
-    @Body()
-    body: {
-      name: string;
-      description?: string;
-      color?: string;
-      icon?: string;
-    },
-  ) {
+  @Roles(RoleUtilisateur.ADMINISTRATEUR)
+  create(@Body() body: { nom: string }) {
     return this.categoriesService.create(body);
   }
 
   @Patch(':id')
-  @Roles(UserRole.ADMIN)
+  @Roles(RoleUtilisateur.ADMINISTRATEUR)
   update(
     @Param('id') id: string,
-    @Body()
-    body: {
-      name?: string;
-      description?: string;
-      color?: string;
-      icon?: string;
-    },
+    @Body() body: { nom?: string },
   ) {
     return this.categoriesService.update(id, body);
   }
 
   @Delete(':id')
-  @Roles(UserRole.ADMIN)
+  @Roles(RoleUtilisateur.ADMINISTRATEUR)
   remove(@Param('id') id: string) {
     return this.categoriesService.remove(id);
   }

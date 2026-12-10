@@ -1,3 +1,4 @@
+
 import {
   Controller,
   Get,
@@ -7,36 +8,49 @@ import {
   Body,
   Query,
   UseGuards,
+  BadRequestException,
+  Res,
+  StreamableFile,
   UseInterceptors,
   UploadedFile,
-  BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { extname } from 'path';
-import * as fs from 'fs';
+import { mkdirSync } from 'fs';
+import { extname, join } from 'path';
+import { randomUUID } from 'crypto';
+import { Response } from 'express';
+
 import { TicketsService } from './tickets.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { User, UserRole } from '../database/entities/user.entity';
-import { TicketStatus, TicketPriority } from '../database/entities/ticket.entity';
+import { Utilisateur } from '../database/entities-v2/utilisateur.entity';
+import {
+  EtatTicket,
+  Priorite,
+} from '../database/entities-v2/enums';
 
-// Ensure uploads folder exists
-const uploadDir = './uploads';
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
-
-const multerStorage = diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDir);
-  },
-  filename: (req, file, cb) => {
-    const randomName = Array(16)
-      .fill(null)
-      .map(() => Math.round(Math.random() * 16).toString(16))
-      .join('');
-    cb(null, `${randomName}${extname(file.originalname)}`);
+const uploadDirectory = join(process.cwd(), 'uploads', 'tickets');
+mkdirSync(uploadDirectory, { recursive: true });
+const attachmentInterceptor = FileInterceptor('file', {
+  storage: diskStorage({
+    destination: uploadDirectory,
+    filename: (_req, file, callback) => callback(null, `${randomUUID()}${extname(file.originalname).toLowerCase()}`),
+  }),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const allowed = new Set([
+      'application/pdf', 'image/jpeg', 'image/png', 'image/webp',
+      'text/plain', 'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    ]);
+    if (!allowed.has(file.mimetype)) return callback(new BadRequestException('Type de fichier non autorisé'), false);
+    callback(null, true);
   },
 });
 
@@ -47,113 +61,163 @@ export class TicketsController {
 
   @Get()
   findAll(
-    @CurrentUser() user: User,
-    @Query('status') status?: TicketStatus,
-    @Query('priority') priority?: TicketPriority,
-    @Query('categoryId') categoryId?: string,
-    @Query('assignedToId') assignedToId?: string,
-    @Query('createdById') createdById?: string,
+    @CurrentUser() user: Utilisateur,
+    @Query('etat') etat?: EtatTicket,
+    @Query('priorite') priorite?: Priorite,
+    @Query('categorieId') categorieId?: string,
     @Query('search') search?: string,
-    @Query('my') my?: string,
   ) {
-    return this.ticketsService.findAll({
-      status,
-      priority,
-      categoryId,
-      assignedToId,
-      createdById,
+    return this.ticketsService.findAll(user, {
+      etat,
+      priorite,
+      categorieId,
       search,
-      my: my === 'true',
-      currentUser: user,
     });
   }
 
+  @Get('mine')
+  findMine(@CurrentUser() user: Utilisateur) {
+    return this.ticketsService.findMine(user);
+  }
+
+  @Get('file')
+  findFile(@CurrentUser() user: Utilisateur) {
+    if (user.role !== 'ADMINISTRATEUR') {
+      throw new BadRequestException('La file globale est réservée à l’administrateur');
+    }
+
+    return this.ticketsService.findFile();
+  }
+
+  @Get(':id/historique')
+  historique(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+  ) {
+    return this.ticketsService.historique(id, user);
+  }
+
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.ticketsService.findOne(id);
+  findOne(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+  ) {
+    return this.ticketsService.findOne(id, user);
   }
 
   @Post()
   create(
-    @CurrentUser() user: User,
+    @CurrentUser() user: Utilisateur,
     @Body()
     body: {
-      title: string;
+      titre: string;
       description: string;
-      categoryId?: string;
-      priority?: TicketPriority;
+      categorieId: string;
+      priorite?: Priorite;
     },
   ) {
-    if (!body.title || !body.description) {
-      throw new BadRequestException('Le titre et la description sont obligatoires');
-    }
     return this.ticketsService.create(user, body);
   }
 
-  @Patch(':id/status')
-  updateStatus(
+  @Post(':id/pieces-jointes')
+  @UseInterceptors(attachmentInterceptor)
+  ajouterPieceJointe(
     @Param('id') id: string,
-    @CurrentUser() user: User,
-    @Body('status') status: TicketStatus,
-    @Body('resolutionNotes') resolutionNotes?: string,
-  ) {
-    return this.ticketsService.updateStatus(id, user, status, resolutionNotes);
-  }
-
-  @Patch(':id/assign')
-  assign(
-    @Param('id') id: string,
-    @CurrentUser() user: User,
-    @Body('technicianId') technicianId: string,
-  ) {
-    return this.ticketsService.assign(id, user, technicianId);
-  }
-
-  @Patch(':id/priority')
-  updatePriority(
-    @Param('id') id: string,
-    @CurrentUser() user: User,
-    @Body('priority') priority: TicketPriority,
-  ) {
-    return this.ticketsService.updatePriority(id, user, priority);
-  }
-
-  @Post(':id/comments')
-  addComment(
-    @Param('id') id: string,
-    @CurrentUser() user: User,
-    @Body()
-    body: {
-      content: string;
-      isTechnicalNote?: boolean;
-    },
-  ) {
-    if (!body.content || !body.content.trim()) {
-      throw new BadRequestException('Le contenu du commentaire ne peut pas être vide');
-    }
-    return this.ticketsService.addComment(id, user, body);
-  }
-
-  @Post(':id/attachments')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: multerStorage,
-      limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
-    }),
-  )
-  async uploadAttachment(
-    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
     @UploadedFile() file: Express.Multer.File,
   ) {
-    if (!file) {
-      throw new BadRequestException('Fichier requis');
-    }
-    return this.ticketsService.addAttachment(id, {
-      originalname: file.originalname,
-      filename: file.filename,
-      size: file.size,
-      mimetype: file.mimetype,
-      path: file.path,
+    return this.ticketsService.addAttachment(id, user, file);
+  }
+
+  @Get(':id/pieces-jointes/:pieceId')
+  async telechargerPieceJointe(
+    @Param('id') id: string,
+    @Param('pieceId') pieceId: string,
+    @CurrentUser() user: Utilisateur,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.ticketsService.downloadAttachment(id, pieceId, user);
+    response.set({
+      'Content-Type': result.mime,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(result.name)}`,
+      'X-Content-Type-Options': 'nosniff',
     });
+    return result.file;
+  }
+
+  @Post(':id/commentaires')
+  ajouterCommentaire(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+    @Body('contenu') contenu: string,
+  ) {
+    return this.ticketsService.ajouterCommentaire(id, user, contenu);
+  }
+
+  @Patch(':id/approuver')
+  approuver(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+  ) {
+    return this.ticketsService.approuver(id, user);
+  }
+
+  @Patch(':id/prendre-en-charge')
+  prendreEnCharge(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+  ) {
+    return this.ticketsService.prendreEnCharge(id, user);
+  }
+
+  @Patch(':id/assigner')
+  assigner(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+    @Body('technicienId') technicienId: string,
+  ) {
+    if (!technicienId) {
+      throw new BadRequestException('Identifiant du technicien obligatoire');
+    }
+
+    return this.ticketsService.assigner(id, user, technicienId);
+  }
+
+  @Patch(':id/priorite')
+  updatePriorite(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+    @Body('priorite') priorite: Priorite,
+  ) {
+    if (!Object.values(Priorite).includes(priorite)) {
+      throw new BadRequestException('Priorité invalide');
+    }
+
+    return this.ticketsService.updatePriorite(id, user, priorite);
+  }
+
+  @Patch(':id/resoudre')
+  resoudre(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+    @Body('commentaire') commentaire?: string,
+  ) {
+    return this.ticketsService.resoudre(id, user, commentaire);
+  }
+
+  @Patch(':id/cloturer')
+  cloturer(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+  ) {
+    return this.ticketsService.cloturer(id, user);
+  }
+
+  @Patch(':id/rouvrir')
+  rouvrir(
+    @Param('id') id: string,
+    @CurrentUser() user: Utilisateur,
+  ) {
+    return this.ticketsService.rouvrir(id, user);
   }
 }

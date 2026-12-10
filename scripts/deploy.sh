@@ -24,8 +24,9 @@ deploy nacl nacl.yaml NatMode="$NAT_MODE"
 deploy security security.yaml CloudFrontPrefixListId="$CF_PL"
 deploy endpoints endpoints.yaml EnableExtraEndpoints="$EXTRA_ENDPOINTS"
 deploy compute compute.yaml
-deploy l5-data l5-data.yaml
-deploy l4-application l4-application.yaml
-
-echo "Déploiement CloudFormation terminé. Vérifier les sorties et les Target Groups."
-aws cloudformation describe-stacks --region "$REGION" --stack-name "${PROJECT}-l4-application" --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output table
+echo "Deloiement L3 termine."
+aws cloudformation describe-stacks \
+  --region "$REGION" \
+  --stack-name "${PROJECT}-compute" \
+  --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' \
+  --output table

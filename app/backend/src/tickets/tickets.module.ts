@@ -1,16 +1,25 @@
+
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Ticket } from '../database/entities/ticket.entity';
-import { Comment } from '../database/entities/comment.entity';
-import { Category } from '../database/entities/category.entity';
-import { User } from '../database/entities/user.entity';
-import { Attachment } from '../database/entities/attachment.entity';
+import { Ticket } from '../database/entities-v2/ticket.entity';
+import { Commentaire } from '../database/entities-v2/commentaire.entity';
+import { Categorie } from '../database/entities-v2/categorie.entity';
+import { Utilisateur } from '../database/entities-v2/utilisateur.entity';
+import { PieceJointe } from '../database/entities-v2/piece-jointe.entity';
+import { HistoriqueTicket } from '../database/entities-v2/historique-ticket.entity';
 import { TicketsService } from './tickets.service';
 import { TicketsController } from './tickets.controller';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Ticket, Comment, Category, User, Attachment]),
+    TypeOrmModule.forFeature([
+      Ticket,
+      Commentaire,
+      Categorie,
+      Utilisateur,
+      PieceJointe,
+      HistoriqueTicket,
+    ]),
   ],
   controllers: [TicketsController],
   providers: [TicketsService],

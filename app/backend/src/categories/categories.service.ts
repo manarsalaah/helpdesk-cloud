@@ -1,42 +1,90 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+
+import {
+  Injectable,
+  NotFoundException,
+  ConflictException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Category } from '../database/entities/category.entity';
+import { Categorie } from '../database/entities-v2/categorie.entity';
+import { Ticket } from '../database/entities-v2/ticket.entity';
 
 @Injectable()
 export class CategoriesService {
   constructor(
-    @InjectRepository(Category)
-    private readonly categoryRepo: Repository<Category>,
+    @InjectRepository(Categorie)
+    private readonly categoryRepo: Repository<Categorie>,
   ) {}
 
   findAll() {
     return this.categoryRepo.find({
-      order: { name: 'ASC' },
+      order: { nom: 'ASC' },
     });
   }
 
   async findOne(id: string) {
-    const category = await this.categoryRepo.findOne({ where: { id } });
+    const category = await this.categoryRepo.findOne({
+      where: { id },
+    });
+
     if (!category) {
       throw new NotFoundException('Catégorie introuvable');
     }
+
     return category;
   }
 
-  create(data: { name: string; description?: string; color?: string; icon?: string }) {
-    const category = this.categoryRepo.create(data);
-    return this.categoryRepo.save(category);
+  async create(data: { nom: string }) {
+    const existing = await this.categoryRepo.findOne({
+      where: { nom: data.nom },
+    });
+
+    if (existing) {
+      throw new ConflictException('Cette catégorie existe déjà');
+    }
+
+    return this.categoryRepo.save(
+      this.categoryRepo.create({ nom: data.nom }),
+    );
   }
 
-  async update(id: string, data: Partial<Category>) {
+  async update(id: string, data: { nom?: string }) {
     const category = await this.findOne(id);
-    Object.assign(category, data);
+
+    if (data.nom && data.nom !== category.nom) {
+      const existing = await this.categoryRepo.findOne({
+        where: { nom: data.nom },
+      });
+
+      if (existing) {
+        throw new ConflictException('Cette catégorie existe déjà');
+      }
+    }
+
+    if (data.nom !== undefined) {
+      category.nom = data.nom;
+    }
+
     return this.categoryRepo.save(category);
   }
 
   async remove(id: string) {
     const category = await this.findOne(id);
-    return this.categoryRepo.remove(category);
+
+    const ticketsCount = await this.categoryRepo.manager
+      .getRepository(Ticket)
+      .count({
+        where: { categorie: { id } },
+      });
+
+    if (ticketsCount > 0) {
+      throw new ConflictException(
+        'Impossible de supprimer une catégorie utilisée par des tickets',
+      );
+    }
+
+    await this.categoryRepo.remove(category);
+
+    return { message: 'Catégorie supprimée' };
   }
 }

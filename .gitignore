@@ -9,3 +9,12 @@ coverage/
 
 # Base de donnees locale
 *.sqlite
+
+# Fichiers temporaires et sauvegardes
+*.bak
+app/abc.zip
+docs.zip
+backup/
+
+# Fichiers uploades pendant les tests
+app/backend/uploads/
