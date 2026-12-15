@@ -1,9 +1,12 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: HelpDesk Cloud - L3 - Endpoints d'interface (Systems Manager ; Secrets Manager, logs et metriques en option)
+Description: HelpDesk Cloud - L3 - Endpoints d'interface (Systems Manager, Secrets Manager, CloudWatch Logs et Monitoring)
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
 
 # Une ENI par endpoint dans chaque sous-reseau backend (A et B), Private DNS active.
-# Cout : 0,01 USD/h par endpoint et par AZ. Le socle SSM (3 endpoints x 2 AZ) est toujours cree ;
-# les 3 autres (secretsmanager, logs, monitoring) s'activent avec EnableExtraEndpoints=true (L5 pour les secrets, L6 pour la supervision).
+# Socle conforme a helpdesk-2.drawio : ssm, ssmmessages, ec2messages, secretsmanager, logs, monitoring.
 
 Parameters:
   ProjectName:
@@ -11,7 +14,7 @@ Parameters:
     Default: helpdesk
   EnableExtraEndpoints:
     Type: String
-    Default: "false"
+    Default: "true"
     AllowedValues: ["true", "false"]
 
 Conditions:

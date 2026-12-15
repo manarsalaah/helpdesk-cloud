@@ -1,9 +1,13 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: HelpDesk Cloud - L3 - NACL par couche de sous-reseaux (sans etat, regles entrantes ET sortantes)
 
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
 # Une NACL par couche, appliquee aux sous-reseaux A et B. Les NACL sont SANS ETAT : chaque flux a une regle de
-# requete et une regle de retour sur les ports ephemeres 1024-65535. Le NAT regional n'est dans aucun sous-reseau :
-# aucune NACL de sous-reseau ne s'applique a lui.
+# requete et une regle de retour sur les ports ephemeres 1024-65535. En mode zonal, les NAT Gateways situes dans
+# PublicSubnetA/B utilisent les regles UseZonalNat (130/140).
 
 Parameters:
   ProjectName:
@@ -11,8 +15,8 @@ Parameters:
     Default: helpdesk
   NatMode:
     Type: String
-    Default: regional
-    AllowedValues: [regional, zonal]
+    Default: zonal
+    AllowedValues: [zonal, regional]
   FrontendPort:
     Type: Number
     Default: 3000
@@ -23,8 +27,8 @@ Parameters:
     Description: Port NestJS
   InternalAlbPort:
     Type: Number
-    Default: 443
-    Description: Port du listener du LB interne
+    Default: 80
+    Description: Port HTTP du listener du LB interne (BFF -> API)
 
 Conditions:
   UseZonalNat: !Equals [!Ref NatMode, zonal]

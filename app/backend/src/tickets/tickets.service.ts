@@ -5,12 +5,20 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { createReadStream, existsSync } from 'fs';
-import { basename, join } from 'path';
+import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'fs';
+import { basename, extname, join } from 'path';
+import { randomUUID } from 'crypto';
+import { Readable } from 'stream';
 import { StreamableFile } from '@nestjs/common';
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 
 import { Ticket } from '../database/entities-v2/ticket.entity';
 import { Utilisateur } from '../database/entities-v2/utilisateur.entity';
@@ -23,9 +31,14 @@ import {
   EtatTicket,
   Priorite,
 } from '../database/entities-v2/enums';
+import { SnsService } from '../notifications/sns.service';
 
 @Injectable()
 export class TicketsService {
+  private readonly logger = new Logger(TicketsService.name);
+  private readonly s3Bucket = process.env.S3_BUCKET_NAME?.trim() || '';
+  private readonly s3Client: S3Client | null;
+
   constructor(
     @InjectRepository(Ticket)
     private readonly ticketRepo: Repository<Ticket>,
@@ -46,7 +59,12 @@ export class TicketsService {
     private readonly historiqueRepo: Repository<HistoriqueTicket>,
 
     private readonly dataSource: DataSource,
-  ) {}
+    private readonly snsService: SnsService,
+  ) {
+    this.s3Client = this.s3Bucket
+      ? new S3Client({ region: process.env.AWS_REGION || 'us-east-1' })
+      : null;
+  }
 
   private async getTicket(id: string): Promise<Ticket> {
     const ticket = await this.ticketRepo.findOne({
@@ -167,13 +185,33 @@ export class TicketsService {
   async addAttachment(id: string, user: Utilisateur, file: Express.Multer.File) {
     const ticket = await this.getTicket(id);
     this.checkAccess(ticket, user);
-    if (!file) throw new BadRequestException('Aucun fichier reçu');
+    if (!file || !file.buffer) throw new BadRequestException('Aucun fichier reçu');
+
+    const safeExt = extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '');
+    const fileKeyName = `${randomUUID()}${safeExt}`;
+    const objectKey = `tickets/${ticket.id}/${fileKeyName}`;
+
+    if (this.s3Client && this.s3Bucket) {
+      await this.s3Client.send(
+        new PutObjectCommand({
+          Bucket: this.s3Bucket,
+          Key: objectKey,
+          Body: file.buffer,
+          ContentType: file.mimetype,
+          ServerSideEncryption: 'AES256',
+        }),
+      );
+    } else {
+      const uploadDirectory = join(process.cwd(), 'uploads', 'tickets');
+      mkdirSync(uploadDirectory, { recursive: true });
+      writeFileSync(join(uploadDirectory, fileKeyName), file.buffer);
+    }
 
     const attachment = this.pieceJointeRepo.create({
       nomFichier: file.originalname,
       typeMime: file.mimetype,
       taille: file.size,
-      cleS3: `tickets/${file.filename}`,
+      cleS3: objectKey,
       ticket,
     });
     await this.pieceJointeRepo.save(attachment);
@@ -187,6 +225,32 @@ export class TicketsService {
       where: { id: pieceId, ticket: { id } },
     });
     if (!attachment) throw new NotFoundException('Pièce jointe introuvable');
+
+    if (this.s3Client && this.s3Bucket) {
+      try {
+        const output = await this.s3Client.send(
+          new GetObjectCommand({
+            Bucket: this.s3Bucket,
+            Key: attachment.cleS3,
+          }),
+        );
+        if (!output.Body) {
+          throw new NotFoundException('Contenu du fichier introuvable dans S3');
+        }
+        return {
+          file: new StreamableFile(output.Body as Readable),
+          name: attachment.nomFichier,
+          mime: attachment.typeMime,
+        };
+      } catch (err: any) {
+        if (err instanceof NotFoundException) throw err;
+        if (err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404) {
+          throw new NotFoundException('Fichier introuvable dans S3');
+        }
+        this.logger.error(`S3 download error for key ${attachment.cleS3}: ${err?.message || err}`);
+        throw err;
+      }
+    }
 
     const safeName = basename(attachment.cleS3);
     const filePath = join(process.cwd(), 'uploads', 'tickets', safeName);
@@ -264,6 +328,15 @@ export class TicketsService {
 
     const savedTicket = await this.ticketRepo.save(ticket);
 
+    void this.snsService.publishTicketEvent({
+      event: 'TICKET_CREE',
+      ticketId: savedTicket.id,
+      titre: savedTicket.titre,
+      etat: savedTicket.etat,
+      priorite: savedTicket.priorite,
+      actorEmail: user.email,
+    });
+
     return this.findOne(savedTicket.id, user);
   }
 
@@ -295,6 +368,15 @@ export class TicketsService {
         EtatTicket.APPROUVE,
         'Ticket approuvé par l’administrateur',
       );
+    });
+
+    void this.snsService.publishTicketEvent({
+      event: 'TICKET_APPROUVE',
+      ticketId: ticket.id,
+      titre: ticket.titre,
+      etat: EtatTicket.APPROUVE,
+      priorite: ticket.priorite,
+      actorEmail: user.email,
     });
 
     return this.findOne(id, user);
@@ -366,6 +448,16 @@ export class TicketsService {
 
     ticket.technicienAssigne = technicien;
     await this.ticketRepo.save(ticket);
+
+    void this.snsService.publishTicketEvent({
+      event: 'TICKET_ASSIGNE',
+      ticketId: ticket.id,
+      titre: ticket.titre,
+      etat: ticket.etat,
+      priorite: ticket.priorite,
+      actorEmail: user.email,
+      details: `Assigne a ${technicien.email}`,
+    });
 
     return this.findOne(id, user);
   }
@@ -517,6 +609,15 @@ export class TicketsService {
         EtatTicket.RESOLU,
         commentaire || 'Ticket résolu',
       );
+    });
+
+    void this.snsService.publishTicketEvent({
+      event: 'TICKET_RESOLU',
+      ticketId: ticket.id,
+      titre: ticket.titre,
+      etat: EtatTicket.RESOLU,
+      priorite: ticket.priorite,
+      actorEmail: user.email,
     });
 
     return this.findOne(id, user);
