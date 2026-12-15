@@ -1,36 +1,23 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: HelpDesk Cloud - L3 - Reseau multi-AZ (VPC, 10 sous-reseaux en 4 couches + LB interne, IGW, 2 NAT zonaux, endpoint S3)
+Description: HelpDesk Cloud - L3 - Reseau v4 (VPC, 10 sous-reseaux sur 2 AZ en 4 couches + LB interne, routage, NAT regional, endpoint S3)
 
-Metadata:
-  AWSToolsMetrics:
-    AWSAgentToolkit: aws-cloudformation@3
-
-# Architecture cible : helpdesk-2.drawio.
-# Sorties Internet : un NAT Gateway zonal par AZ (AZ A + AZ B) avec une Elastic IP chacun.
-# Mode alternatif : NatMode=regional si le compte limite les EIP ou prefere un NAT regional.
+# Architecture : docs/architecture.jpg (v4).
+# Acces sortant (L3, section 5.3) : un NAT Gateway REGIONAL unique (ressource du VPC, hors sous-reseau),
+# cible de la route 0.0.0.0/0 des tables privees. Plan B : NatMode=zonal (NAT classique dans le sous-reseau public A)
+# si le Learner Lab refuse le NAT regional.
 
 Parameters:
   ProjectName:
     Type: String
     Default: helpdesk
-  AvailabilityZoneA:
-    Type: String
-    Default: us-east-1a
-    AllowedPattern: "^[a-z]{2}-[a-z-]+-[0-9][a-z]$"
-    Description: Zone de disponibilite A
-  AvailabilityZoneB:
-    Type: String
-    Default: us-east-1b
-    AllowedPattern: "^[a-z]{2}-[a-z-]+-[0-9][a-z]$"
-    Description: Zone de disponibilite B
   VpcCidr:
     Type: String
     Default: 10.0.0.0/16
   NatMode:
     Type: String
-    Default: zonal
-    AllowedValues: [zonal, regional]
-    Description: zonal = 2 NAT Gateways zonaux (1 par AZ, architecture cible) ; regional = NAT Gateway regional unique
+    Default: regional
+    AllowedValues: [regional, zonal]
+    Description: regional = NAT Gateway regional (cible) ; zonal = plan B (1 NAT classique dans le sous-reseau public A)
   PublicSubnetACidr:
     Type: String
     Default: 10.0.1.0/24
@@ -95,7 +82,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneA
+      AvailabilityZone: !Select [0, !GetAZs ""]
       CidrBlock: !Ref PublicSubnetACidr
       MapPublicIpOnLaunch: true
       Tags:
@@ -106,7 +93,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneB
+      AvailabilityZone: !Select [1, !GetAZs ""]
       CidrBlock: !Ref PublicSubnetBCidr
       MapPublicIpOnLaunch: true
       Tags:
@@ -117,7 +104,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneA
+      AvailabilityZone: !Select [0, !GetAZs ""]
       CidrBlock: !Ref FrontendSubnetACidr
       MapPublicIpOnLaunch: false
       Tags:
@@ -128,7 +115,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneB
+      AvailabilityZone: !Select [1, !GetAZs ""]
       CidrBlock: !Ref FrontendSubnetBCidr
       MapPublicIpOnLaunch: false
       Tags:
@@ -139,7 +126,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneA
+      AvailabilityZone: !Select [0, !GetAZs ""]
       CidrBlock: !Ref LbSubnetACidr
       MapPublicIpOnLaunch: false
       Tags:
@@ -150,7 +137,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneB
+      AvailabilityZone: !Select [1, !GetAZs ""]
       CidrBlock: !Ref LbSubnetBCidr
       MapPublicIpOnLaunch: false
       Tags:
@@ -161,7 +148,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneA
+      AvailabilityZone: !Select [0, !GetAZs ""]
       CidrBlock: !Ref BackendSubnetACidr
       MapPublicIpOnLaunch: false
       Tags:
@@ -172,7 +159,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneB
+      AvailabilityZone: !Select [1, !GetAZs ""]
       CidrBlock: !Ref BackendSubnetBCidr
       MapPublicIpOnLaunch: false
       Tags:
@@ -183,7 +170,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneA
+      AvailabilityZone: !Select [0, !GetAZs ""]
       CidrBlock: !Ref DataSubnetACidr
       MapPublicIpOnLaunch: false
       Tags:
@@ -194,68 +181,35 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Vpc
-      AvailabilityZone: !Ref AvailabilityZoneB
+      AvailabilityZone: !Select [1, !GetAZs ""]
       CidrBlock: !Ref DataSubnetBCidr
       MapPublicIpOnLaunch: false
       Tags:
         - { Key: Name, Value: !Sub "${ProjectName}-data-b" }
         - { Key: Project, Value: !Ref ProjectName }
 
-  # ---------- NAT Gateways (2 zonaux par defaut, ou 1 regional) ----------
-  NatEipA:
+  # ---------- NAT Gateway (acces sortant des couches privees) ----------
+  NatEip:
     Type: AWS::EC2::EIP
     Condition: UseZonalNat
     DependsOn: IgwAttachment
     Properties:
       Domain: vpc
       Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-nat-eip-a" }
+        - { Key: Name, Value: !Sub "${ProjectName}-nat-eip" }
         - { Key: Project, Value: !Ref ProjectName }
 
-  NatEipB:
-    Type: AWS::EC2::EIP
-    Condition: UseZonalNat
-    DependsOn: IgwAttachment
-    Properties:
-      Domain: vpc
-      Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-nat-eip-b" }
-        - { Key: Project, Value: !Ref ProjectName }
-
-  NatGatewayA:
+  NatGateway:
     Type: AWS::EC2::NatGateway
-    Condition: UseZonalNat
     DependsOn: IgwAttachment
     Properties:
       ConnectivityType: public
-      SubnetId: !Ref PublicSubnetA
-      AllocationId: !GetAtt NatEipA.AllocationId
+      AvailabilityMode: !If [UseRegionalNat, regional, zonal]
+      VpcId: !If [UseRegionalNat, !Ref Vpc, !Ref "AWS::NoValue"]
+      SubnetId: !If [UseRegionalNat, !Ref "AWS::NoValue", !Ref PublicSubnetA]
+      AllocationId: !If [UseRegionalNat, !Ref "AWS::NoValue", !GetAtt NatEip.AllocationId]
       Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-nat-a" }
-        - { Key: Project, Value: !Ref ProjectName }
-
-  NatGatewayB:
-    Type: AWS::EC2::NatGateway
-    Condition: UseZonalNat
-    DependsOn: IgwAttachment
-    Properties:
-      ConnectivityType: public
-      SubnetId: !Ref PublicSubnetB
-      AllocationId: !GetAtt NatEipB.AllocationId
-      Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-nat-b" }
-        - { Key: Project, Value: !Ref ProjectName }
-
-  RegionalNatGateway:
-    Type: AWS::EC2::NatGateway
-    Condition: UseRegionalNat
-    DependsOn: IgwAttachment
-    Properties:
-      ConnectivityType: public
-      AvailabilityMode: regional
-      VpcId: !Ref Vpc
-      Tags:
-        - { Key: Name, Value: !Sub "${ProjectName}-nat-regional" }
+        - { Key: Name, Value: !Sub "${ProjectName}-nat" }
         - { Key: Project, Value: !Ref ProjectName }
 
   # ---------- Routage ----------
@@ -275,7 +229,7 @@ Resources:
       DestinationCidrBlock: 0.0.0.0/0
       GatewayId: !Ref InternetGateway
 
-  # Tables privees : une par AZ (rt-private-a -> NAT A, rt-private-b -> NAT B)
+  # Tables privees : une par AZ (rt-private-a / rt-private-b), route par defaut vers le NAT
   PrivateRouteTableA:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -297,14 +251,14 @@ Resources:
     Properties:
       RouteTableId: !Ref PrivateRouteTableA
       DestinationCidrBlock: 0.0.0.0/0
-      NatGatewayId: !If [UseRegionalNat, !Ref RegionalNatGateway, !Ref NatGatewayA]
+      NatGatewayId: !Ref NatGateway
 
   PrivateDefaultRouteB:
     Type: AWS::EC2::Route
     Properties:
       RouteTableId: !Ref PrivateRouteTableB
       DestinationCidrBlock: 0.0.0.0/0
-      NatGatewayId: !If [UseRegionalNat, !Ref RegionalNatGateway, !Ref NatGatewayB]
+      NatGatewayId: !Ref NatGateway
 
   # Table des donnees : AUCUNE route vers Internet (RDS n'en a pas besoin)
   DataRouteTable:
@@ -375,8 +329,8 @@ Resources:
       SubnetId: !Ref DataSubnetB
       RouteTableId: !Ref DataRouteTable
 
-  # Endpoint de passerelle S3 (gratuit) : ajoute une route S3 dans rt-private-a et rt-private-b.
-  # Le trafic Backend -> S3 passe par cet endpoint en HTTPS 443, sans passer par le NAT ni Internet.
+  # Endpoint de passerelle S3 (gratuit) : cree avec le VPC, ajoute une route S3 dans rt-private-a et rt-private-b.
+  # Le trafic Backend -> S3 passe par cet endpoint, ni par le NAT ni par Internet.
   S3GatewayEndpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -386,117 +340,74 @@ Resources:
       RouteTableIds:
         - !Ref PrivateRouteTableA
         - !Ref PrivateRouteTableB
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: AllowSecureS3AccessFromVpc
-            Effect: Allow
-            Principal: "*"
-            Action:
-              - s3:GetObject
-              - s3:PutObject
-              - s3:DeleteObject
-              - s3:ListBucket
-              - s3:GetBucketLocation
-            Resource: "*"
-            Condition:
-              Bool:
-                aws:SecureTransport: "true"
 
 Outputs:
   VpcId:
-    Description: ID du VPC HelpDesk
     Value: !Ref Vpc
     Export: { Name: !Sub "${ProjectName}-VpcId" }
   VpcCidr:
-    Description: CIDR du VPC
     Value: !Ref VpcCidr
     Export: { Name: !Sub "${ProjectName}-VpcCidr" }
   NatGatewayId:
-    Description: ID du NAT Gateway AZ A (ou regional)
-    Value: !If [UseRegionalNat, !Ref RegionalNatGateway, !Ref NatGatewayA]
+    Value: !Ref NatGateway
     Export: { Name: !Sub "${ProjectName}-NatGatewayId" }
-  NatGatewayBId:
-    Description: ID du NAT Gateway AZ B (ou regional)
-    Value: !If [UseRegionalNat, !Ref RegionalNatGateway, !Ref NatGatewayB]
-    Export: { Name: !Sub "${ProjectName}-NatGatewayBId" }
   PublicSubnetAId:
-    Description: Subnet public AZ A
     Value: !Ref PublicSubnetA
     Export: { Name: !Sub "${ProjectName}-PublicSubnetAId" }
   PublicSubnetBId:
-    Description: Subnet public AZ B
     Value: !Ref PublicSubnetB
     Export: { Name: !Sub "${ProjectName}-PublicSubnetBId" }
   FrontendSubnetAId:
-    Description: Subnet prive frontend AZ A
     Value: !Ref FrontendSubnetA
     Export: { Name: !Sub "${ProjectName}-FrontendSubnetAId" }
   FrontendSubnetBId:
-    Description: Subnet prive frontend AZ B
     Value: !Ref FrontendSubnetB
     Export: { Name: !Sub "${ProjectName}-FrontendSubnetBId" }
   LbSubnetAId:
-    Description: Subnet prive LB interne AZ A
     Value: !Ref LbSubnetA
     Export: { Name: !Sub "${ProjectName}-LbSubnetAId" }
   LbSubnetBId:
-    Description: Subnet prive LB interne AZ B
     Value: !Ref LbSubnetB
     Export: { Name: !Sub "${ProjectName}-LbSubnetBId" }
   BackendSubnetAId:
-    Description: Subnet prive backend AZ A
     Value: !Ref BackendSubnetA
     Export: { Name: !Sub "${ProjectName}-BackendSubnetAId" }
   BackendSubnetBId:
-    Description: Subnet prive backend AZ B
     Value: !Ref BackendSubnetB
     Export: { Name: !Sub "${ProjectName}-BackendSubnetBId" }
   DataSubnetAId:
-    Description: Subnet prive donnees AZ A
     Value: !Ref DataSubnetA
     Export: { Name: !Sub "${ProjectName}-DataSubnetAId" }
   DataSubnetBId:
-    Description: Subnet prive donnees AZ B
     Value: !Ref DataSubnetB
     Export: { Name: !Sub "${ProjectName}-DataSubnetBId" }
   PublicSubnetACidrOut:
-    Description: CIDR subnet public AZ A
     Value: !Ref PublicSubnetACidr
     Export: { Name: !Sub "${ProjectName}-PublicSubnetACidr" }
   PublicSubnetBCidrOut:
-    Description: CIDR subnet public AZ B
     Value: !Ref PublicSubnetBCidr
     Export: { Name: !Sub "${ProjectName}-PublicSubnetBCidr" }
   FrontendSubnetACidrOut:
-    Description: CIDR subnet frontend AZ A
     Value: !Ref FrontendSubnetACidr
     Export: { Name: !Sub "${ProjectName}-FrontendSubnetACidr" }
   FrontendSubnetBCidrOut:
-    Description: CIDR subnet frontend AZ B
     Value: !Ref FrontendSubnetBCidr
     Export: { Name: !Sub "${ProjectName}-FrontendSubnetBCidr" }
   LbSubnetACidrOut:
-    Description: CIDR subnet LB interne AZ A
     Value: !Ref LbSubnetACidr
     Export: { Name: !Sub "${ProjectName}-LbSubnetACidr" }
   LbSubnetBCidrOut:
-    Description: CIDR subnet LB interne AZ B
     Value: !Ref LbSubnetBCidr
     Export: { Name: !Sub "${ProjectName}-LbSubnetBCidr" }
   BackendSubnetACidrOut:
-    Description: CIDR subnet backend AZ A
     Value: !Ref BackendSubnetACidr
     Export: { Name: !Sub "${ProjectName}-BackendSubnetACidr" }
   BackendSubnetBCidrOut:
-    Description: CIDR subnet backend AZ B
     Value: !Ref BackendSubnetBCidr
     Export: { Name: !Sub "${ProjectName}-BackendSubnetBCidr" }
   DataSubnetACidrOut:
-    Description: CIDR subnet donnees AZ A
     Value: !Ref DataSubnetACidr
     Export: { Name: !Sub "${ProjectName}-DataSubnetACidr" }
   DataSubnetBCidrOut:
-    Description: CIDR subnet donnees AZ B
     Value: !Ref DataSubnetBCidr
     Export: { Name: !Sub "${ProjectName}-DataSubnetBCidr" }

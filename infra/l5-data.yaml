@@ -1,184 +1,70 @@
-AWSTemplateFormatVersion: "2010-09-09"
-Description: HelpDesk Cloud L5 - PostgreSQL RDS prive Multi-AZ, secrets Secrets Manager, S3 prive et Amazon SNS
-
-Metadata:
-  AWSToolsMetrics:
-    AWSAgentToolkit: aws-cloudformation@3
-
+AWSTemplateFormatVersion: '2010-09-09'
+Description: HelpDesk Cloud L5 - PostgreSQL RDS prive Multi-AZ et bucket S3 prive pour pieces jointes
 Parameters:
-  ProjectName:
-    Type: String
-    Default: helpdesk
-  DbInstanceClass:
-    Type: String
-    Default: db.t3.micro
-  DbAllocatedStorage:
-    Type: Number
-    Default: 20
-    MinValue: 20
-    MaxValue: 100
-  DbName:
-    Type: String
-    Default: helpdesk
-  DbUsername:
-    Type: String
-    Default: helpdeskadmin
-    MinLength: 1
-    MaxLength: 16
-  AdminEmail:
-    Type: String
-    Default: admin@helpdesk.local
-    Description: Email du compte administrateur initial cree lors du bootstrap
-
+  ProjectName: {Type: String, Default: helpdesk}
+  DbInstanceClass: {Type: String, Default: db.t3.micro}
+  DbAllocatedStorage: {Type: Number, Default: 20, MinValue: 20, MaxValue: 100}
+  DbName: {Type: String, Default: helpdesk}
+  DbUsername: {Type: String, Default: helpdeskadmin, MinLength: 1, MaxLength: 16}
 Resources:
   AttachmentsBucket:
     Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
     Properties:
       BucketEncryption:
         ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
-      VersioningConfiguration:
-        Status: Enabled
+      VersioningConfiguration: {Status: Enabled}
       LifecycleConfiguration:
         Rules:
           - Id: AbortIncompleteMultipartUploads
             Status: Enabled
-            AbortIncompleteMultipartUpload:
-              DaysAfterInitiation: 7
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
   AttachmentsBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
       Bucket: !Ref AttachmentsBucket
       PolicyDocument:
-        Version: "2012-10-17"
+        Version: '2012-10-17'
         Statement:
           - Sid: DenyInsecureTransport
             Effect: Deny
-            Principal: "*"
-            Action: "s3:*"
-            Resource:
-              - !GetAtt AttachmentsBucket.Arn
-              - !Sub "${AttachmentsBucket.Arn}/*"
-            Condition:
-              Bool:
-                "aws:SecureTransport": "false"
-
-  DeployArtifactsBucket:
-    Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      VersioningConfiguration:
-        Status: Enabled
-      LifecycleConfiguration:
-        Rules:
-          - Id: ExpireOldArtifacts
-            Status: Enabled
-            ExpirationInDays: 30
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
-  DeployArtifactsBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref DeployArtifactsBucket
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: DenyInsecureTransport
-            Effect: Deny
-            Principal: "*"
-            Action: "s3:*"
-            Resource:
-              - !GetAtt DeployArtifactsBucket.Arn
-              - !Sub "${DeployArtifactsBucket.Arn}/*"
-            Condition:
-              Bool:
-                "aws:SecureTransport": "false"
-
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt AttachmentsBucket.Arn, !Sub '${AttachmentsBucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': false}}
   DatabaseSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
-      Name: !Sub "${ProjectName}/database/credentials"
+      Name: !Sub '${ProjectName}/database/credentials'
       Description: Credentials PostgreSQL HelpDesk
       GenerateSecretString:
         SecretStringTemplate: !Sub '{"username":"${DbUsername}"}'
         GenerateStringKey: password
         PasswordLength: 24
         ExcludePunctuation: true
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
-  JwtSecret:
-    Type: AWS::SecretsManager::Secret
-    Properties:
-      Description: Cle de signature JWT du backend NestJS
-      GenerateSecretString:
-        SecretStringTemplate: "{}"
-        GenerateStringKey: jwtSecret
-        PasswordLength: 48
-        ExcludePunctuation: true
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
-  AdminSeedSecret:
-    Type: AWS::SecretsManager::Secret
-    Properties:
-      Description: Identifiants initiaux de l'administrateur HelpDesk
-      GenerateSecretString:
-        SecretStringTemplate: !Sub '{"email":"${AdminEmail}"}'
-        GenerateStringKey: password
-        PasswordLength: 20
-        ExcludePunctuation: true
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
-  NotificationsTopic:
-    Type: AWS::SNS::Topic
-    Properties:
-      DisplayName: !Sub "${ProjectName} Notifications"
-      KmsMasterKeyId: alias/aws/sns
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
       DBSubnetGroupDescription: Sous-reseaux de donnees prives sur deux AZ
       SubnetIds:
-        - { "Fn::ImportValue": !Sub "${ProjectName}-DataSubnetAId" }
-        - { "Fn::ImportValue": !Sub "${ProjectName}-DataSubnetBId" }
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
+        - {'Fn::ImportValue': !Sub '${ProjectName}-DataSubnetAId'}
+        - {'Fn::ImportValue': !Sub '${ProjectName}-DataSubnetBId'}
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
   Database:
     Type: AWS::RDS::DBInstance
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
     Properties:
-      DBInstanceIdentifier: !Sub "${ProjectName}-postgres"
+      DBInstanceIdentifier: !Sub '${ProjectName}-postgres'
       Engine: postgres
-      EngineVersion: "18.3"
+      EngineVersion: '18.3'
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: !Ref DbAllocatedStorage
       StorageType: gp3
@@ -186,56 +72,19 @@ Resources:
       MultiAZ: true
       PubliclyAccessible: false
       DBName: !Ref DbName
-      MasterUsername: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:username}}"
-      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:password}}"
+      MasterUsername: !Sub '{{resolve:secretsmanager:${DatabaseSecret}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DatabaseSecret}:SecretString:password}}'
       DBSubnetGroupName: !Ref DbSubnetGroup
-      VPCSecurityGroups:
-        - { "Fn::ImportValue": !Sub "${ProjectName}-RdsSgId" }
+      VPCSecurityGroups: [{'Fn::ImportValue': !Sub '${ProjectName}-RdsSgId'}]
       BackupRetentionPeriod: 7
       AutoMinorVersionUpgrade: true
       DeletionProtection: false
       CopyTagsToSnapshot: true
-      Tags:
-        - { Key: Project, Value: !Ref ProjectName }
-
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
 Outputs:
-  DbEndpoint:
-    Description: Endpoint DNS unique de l'instance RDS PostgreSQL
-    Value: !GetAtt Database.Endpoint.Address
-    Export: { Name: !Sub "${ProjectName}-DbEndpoint" }
-  DbPort:
-    Description: Port PostgreSQL
-    Value: !GetAtt Database.Endpoint.Port
-    Export: { Name: !Sub "${ProjectName}-DbPort" }
-  DbName:
-    Description: Nom de la base PostgreSQL
-    Value: !Ref DbName
-    Export: { Name: !Sub "${ProjectName}-DbName" }
-  DbUsername:
-    Description: Nom d'utilisateur administrateur PostgreSQL
-    Value: !Ref DbUsername
-    Export: { Name: !Sub "${ProjectName}-DbUsername" }
-  DbSecretArn:
-    Description: ARN du secret RDS dans Secrets Manager
-    Value: !Ref DatabaseSecret
-    Export: { Name: !Sub "${ProjectName}-DbSecretArn" }
-  JwtSecretArn:
-    Description: ARN du secret JWT dans Secrets Manager
-    Value: !Ref JwtSecret
-    Export: { Name: !Sub "${ProjectName}-JwtSecretArn" }
-  AdminSeedSecretArn:
-    Description: ARN du secret administrateur initial dans Secrets Manager
-    Value: !Ref AdminSeedSecret
-    Export: { Name: !Sub "${ProjectName}-AdminSeedSecretArn" }
-  AttachmentsBucketName:
-    Description: Nom du bucket S3 prive pour les pieces jointes
-    Value: !Ref AttachmentsBucket
-    Export: { Name: !Sub "${ProjectName}-AttachmentsBucketName" }
-  DeployArtifactsBucketName:
-    Description: Nom du bucket S3 prive pour les artefacts applicatifs
-    Value: !Ref DeployArtifactsBucket
-    Export: { Name: !Sub "${ProjectName}-DeployArtifactsBucketName" }
-  NotificationsTopicArn:
-    Description: ARN du topic Amazon SNS pour les notifications HelpDesk
-    Value: !Ref NotificationsTopic
-    Export: { Name: !Sub "${ProjectName}-NotificationsTopicArn" }
+  DbEndpoint: {Value: !GetAtt Database.Endpoint.Address, Export: {Name: !Sub '${ProjectName}-DbEndpoint'}}
+  DbPort: {Value: !GetAtt Database.Endpoint.Port, Export: {Name: !Sub '${ProjectName}-DbPort'}}
+  DbName: {Value: !Ref DbName, Export: {Name: !Sub '${ProjectName}-DbName'}}
+  DbUsername: {Value: !Ref DbUsername, Export: {Name: !Sub '${ProjectName}-DbUsername'}}
+  DbSecretArn: {Value: !Ref DatabaseSecret, Export: {Name: !Sub '${ProjectName}-DbSecretArn'}}
+  AttachmentsBucketName: {Value: !Ref AttachmentsBucket, Export: {Name: !Sub '${ProjectName}-AttachmentsBucketName'}}

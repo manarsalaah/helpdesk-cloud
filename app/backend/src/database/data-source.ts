@@ -1,5 +1,4 @@
-import 'dotenv/config';
-import { join } from 'path';
+﻿import 'dotenv/config';
 import { DataSource } from 'typeorm';
 import { Utilisateur } from './entities-v2/utilisateur.entity';
 import { Categorie } from './entities-v2/categorie.entity';
@@ -26,7 +25,7 @@ export default new DataSource({
     PieceJointe,
     HistoriqueTicket,
   ],
-  migrations: [join(__dirname, 'migrations', '*{.ts,.js}')],
+  migrations: ['src/database/migrations/*.ts'],
   synchronize: false,
   migrationsRun: false,
 });

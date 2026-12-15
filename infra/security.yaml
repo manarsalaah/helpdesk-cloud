@@ -1,13 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: HelpDesk Cloud - L3 - Security Groups par couche (ALB public, frontend, LB interne, backend, RDS, endpoints)
 
-Metadata:
-  AWSToolsMetrics:
-    AWSAgentToolkit: aws-cloudformation@3
-
-# Chaine de confiance (helpdesk-2.drawio) :
-# Internet (80/443) -> SG-ALB-pub -> SG-FE (3000) -> SG-ALB-int (80) -> SG-BE (3001) -> SG-RDS (5432)
-# Chaque groupe n'accepte que la couche precedente. Les endpoints d'interface acceptent 443 depuis SG-FE et SG-BE.
+# Chaine de confiance : Internet(CloudFront) -> SG-ALB-pub -> SG-FE -> SG-ALB-int -> SG-BE -> SG-RDS
+# Chaque groupe n'accepte que le groupe de la couche precedente (jamais 0.0.0.0/0).
+# Sorties : regle par defaut (tout autorise) ; durcissement prevu au L6.
 
 Parameters:
   ProjectName:
@@ -24,63 +20,45 @@ Parameters:
   InternalAlbPort:
     Type: Number
     Default: 80
-    Description: Port HTTP du listener interne (BFF -> API)
+    Description: Port HTTP du listener interne (TLS a ajouter avec certificat ACM)
+  AlbPublicPort:
+    Type: Number
+    Default: 80
+    Description: Port d'entree CloudFront vers l'ALB public (UNE seule regle, voir la note sur la prefix list)
   CloudFrontPrefixListId:
     Type: String
     Default: ""
-    Description: Optionnel - prefix list CloudFront si utilisee ; vide = acces public direct 80/443 sur l'ALB public
+    Description: Prefix list geree com.amazonaws.global.cloudfront.origin-facing (trouvee par deploy.sh). Vide = aucune entree publique.
 
 Conditions:
   HasCloudFrontPrefixList: !Not [!Equals [!Ref CloudFrontPrefixListId, ""]]
-  DirectPublicAlb: !Equals [!Ref CloudFrontPrefixListId, ""]
 
 Resources:
   AlbPublicSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: ALB public - point entree public du VPC (80 et 443)
+      GroupDescription: ALB public - CloudFront uniquement
       VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
       Tags:
         - { Key: Name, Value: !Sub "${ProjectName}-sg-alb-pub" }
         - { Key: Project, Value: !Ref ProjectName }
 
-  AlbPublicHttpFromInternet:
-    Type: AWS::EC2::SecurityGroupIngress
-    Condition: DirectPublicAlb
-    Properties:
-      GroupId: !Ref AlbPublicSecurityGroup
-      IpProtocol: tcp
-      FromPort: 80
-      ToPort: 80
-      CidrIp: 0.0.0.0/0
-      Description: HTTP 80 depuis Internet (redirection vers 443 si ACM configure)
-
-  AlbPublicHttpsFromInternet:
-    Type: AWS::EC2::SecurityGroupIngress
-    Condition: DirectPublicAlb
-    Properties:
-      GroupId: !Ref AlbPublicSecurityGroup
-      IpProtocol: tcp
-      FromPort: 443
-      ToPort: 443
-      CidrIp: 0.0.0.0/0
-      Description: HTTPS 443 depuis Internet
-
+  # La prefix list CloudFront compte pour ~55 regles dans le quota (60 par SG) : une seule regle de ce type est possible.
   AlbPublicFromCloudFront:
     Type: AWS::EC2::SecurityGroupIngress
     Condition: HasCloudFrontPrefixList
     Properties:
       GroupId: !Ref AlbPublicSecurityGroup
       IpProtocol: tcp
-      FromPort: 80
-      ToPort: 80
+      FromPort: !Ref AlbPublicPort
+      ToPort: !Ref AlbPublicPort
       SourcePrefixListId: !Ref CloudFrontPrefixListId
       Description: Depuis CloudFront (prefix list geree)
 
   FrontendSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Frontend Next.js - depuis ALB public uniquement
+      GroupDescription: Frontend Next.js - depuis ALB public
       VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -95,14 +73,14 @@ Resources:
   AlbInternalSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: ALB interne - depuis le frontend uniquement
+      GroupDescription: ALB interne - depuis le frontend
       VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: !Ref InternalAlbPort
           ToPort: !Ref InternalAlbPort
           SourceSecurityGroupId: !Ref FrontendSecurityGroup
-          Description: Appels BFF vers API depuis SG-FE
+          Description: Appels API depuis SG-FE
       Tags:
         - { Key: Name, Value: !Sub "${ProjectName}-sg-alb-int" }
         - { Key: Project, Value: !Ref ProjectName }
@@ -110,7 +88,7 @@ Resources:
   BackendSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Backend NestJS - depuis ALB interne uniquement
+      GroupDescription: Backend NestJS - depuis ALB interne
       VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -140,7 +118,7 @@ Resources:
   VpceSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Endpoints interface (SSM, Secrets Manager, Logs, Monitoring) - HTTPS depuis frontend et backend
+      GroupDescription: Endpoints interface (SSM, etc.) - HTTPS depuis frontend et backend
       VpcId: { "Fn::ImportValue": !Sub "${ProjectName}-VpcId" }
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -159,26 +137,20 @@ Resources:
 
 Outputs:
   AlbPublicSgId:
-    Description: Security Group ALB public
     Value: !Ref AlbPublicSecurityGroup
     Export: { Name: !Sub "${ProjectName}-AlbPublicSgId" }
   FrontendSgId:
-    Description: Security Group Frontend EC2
     Value: !Ref FrontendSecurityGroup
     Export: { Name: !Sub "${ProjectName}-FrontendSgId" }
   AlbInternalSgId:
-    Description: Security Group ALB interne
     Value: !Ref AlbInternalSecurityGroup
     Export: { Name: !Sub "${ProjectName}-AlbInternalSgId" }
   BackendSgId:
-    Description: Security Group Backend EC2
     Value: !Ref BackendSecurityGroup
     Export: { Name: !Sub "${ProjectName}-BackendSgId" }
   RdsSgId:
-    Description: Security Group RDS PostgreSQL
     Value: !Ref RdsSecurityGroup
     Export: { Name: !Sub "${ProjectName}-RdsSgId" }
   VpceSgId:
-    Description: Security Group VPC Interface Endpoints
     Value: !Ref VpceSecurityGroup
     Export: { Name: !Sub "${ProjectName}-VpceSgId" }

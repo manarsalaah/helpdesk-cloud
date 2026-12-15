@@ -1,9 +1,6 @@
-AWSTemplateFormatVersion: "2010-09-09"
-Description: HelpDesk Cloud L4 - ALB public (HTTP/HTTPS), ALB interne (BFF -> API), ASG multi-AZ frontend/backend et CloudWatch
 
-Metadata:
-  AWSToolsMetrics:
-    AWSAgentToolkit: aws-cloudformation@3
+AWSTemplateFormatVersion: '2010-09-09'
+Description: HelpDesk Cloud L4 - ALB public/interne et ASG multi-AZ frontend/backend
 
 Parameters:
   ProjectName:
@@ -22,25 +19,9 @@ Parameters:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
 
-  AcmCertificateArn:
-    Type: String
-    Default: ""
-    Description: ARN certificat ACM pour HTTPS 443 et redirection HTTP 80 -> 443 (vide = HTTP 80)
-
-  AppArtifactBucket:
-    Type: String
-    Default: ""
-    Description: Bucket S3 prive contenant l'archive applicative tar.gz
-
-  AppArtifactKey:
-    Type: String
-    Default: ""
-    Description: Cle S3 de l'archive applicative tar.gz
-
   GitHubRepoZip:
     Type: String
-    Default: https://github.com/manarsalaah/helpdesk-cloud/archive/refs/heads/feature/database-redesign.zip
-    Description: Archive GitHub de repli si aucun artefact S3 n'est fourni
+    Default: https://github.com/manarsalaah/helpdesk-cloud/archive/refs/heads/main.zip
 
   FrontendPort:
     Type: Number
@@ -50,27 +31,37 @@ Parameters:
     Type: Number
     Default: 3001
 
-Conditions:
-  HasAcmCertificate: !Not [!Equals [!Ref AcmCertificateArn, ""]]
-  NoAcmCertificate: !Equals [!Ref AcmCertificateArn, ""]
-
 Resources:
 
   # --------------------------------------------------
-  # CLOUDWATCH LOG GROUPS
+  # SECURITY GROUP RULES
   # --------------------------------------------------
 
-  FrontendLogGroup:
-    Type: AWS::Logs::LogGroup
+  PublicAlbFromInternet:
+    Type: AWS::EC2::SecurityGroupIngress
     Properties:
-      LogGroupName: !Sub "/${ProjectName}/frontend"
-      RetentionInDays: 14
+      GroupId:
+        Fn::ImportValue:
+          Fn::Sub: '${ProjectName}-AlbPublicSgId'
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      CidrIp: 0.0.0.0/0
+      Description: HTTP public access to HelpDesk
 
-  BackendLogGroup:
-    Type: AWS::Logs::LogGroup
+  BackendFromPublicAlb:
+    Type: AWS::EC2::SecurityGroupIngress
     Properties:
-      LogGroupName: !Sub "/${ProjectName}/backend"
-      RetentionInDays: 14
+      GroupId:
+        Fn::ImportValue:
+          Fn::Sub: '${ProjectName}-BackendSgId'
+      IpProtocol: tcp
+      FromPort: !Ref BackendPort
+      ToPort: !Ref BackendPort
+      SourceSecurityGroupId:
+        Fn::ImportValue:
+          Fn::Sub: '${ProjectName}-AlbPublicSgId'
+      Description: API depuis ALB public
 
   # --------------------------------------------------
   # PUBLIC APPLICATION LOAD BALANCER
@@ -79,17 +70,17 @@ Resources:
   PublicAlb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
-      Name: !Sub "${ProjectName}-public-alb"
+      Name: !Sub '${ProjectName}-public-alb'
       Scheme: internet-facing
       Type: application
       Subnets:
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-PublicSubnetAId"
+            Fn::Sub: '${ProjectName}-PublicSubnetAId'
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-PublicSubnetBId"
+            Fn::Sub: '${ProjectName}-PublicSubnetBId'
       SecurityGroups:
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-AlbPublicSgId"
+            Fn::Sub: '${ProjectName}-AlbPublicSgId'
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -99,24 +90,37 @@ Resources:
     Properties:
       VpcId:
         Fn::ImportValue:
-          Fn::Sub: "${ProjectName}-VpcId"
+          Fn::Sub: '${ProjectName}-VpcId'
       Port: !Ref FrontendPort
       Protocol: HTTP
       TargetType: instance
       HealthCheckEnabled: true
       HealthCheckPath: /
-      HealthCheckIntervalSeconds: 30
-      HealthyThresholdCount: 2
-      UnhealthyThresholdCount: 3
       Matcher:
-        HttpCode: "200-399"
+        HttpCode: '200-399'
       Tags:
         - Key: Project
           Value: !Ref ProjectName
 
-  PublicHttpForwardListener:
+  BackendPublicTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId:
+        Fn::ImportValue:
+          Fn::Sub: '${ProjectName}-VpcId'
+      Port: !Ref BackendPort
+      Protocol: HTTP
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckPath: /health
+      Matcher:
+        HttpCode: '200-399'
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  PublicListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
-    Condition: NoAcmCertificate
     Properties:
       LoadBalancerArn: !Ref PublicAlb
       Port: 80
@@ -125,52 +129,134 @@ Resources:
         - Type: forward
           TargetGroupArn: !Ref FrontendTargetGroup
 
-  PublicHttpRedirectListener:
-    Type: AWS::ElasticLoadBalancingV2::Listener
-    Condition: HasAcmCertificate
+  PublicApiListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
     Properties:
-      LoadBalancerArn: !Ref PublicAlb
-      Port: 80
-      Protocol: HTTP
-      DefaultActions:
-        - Type: redirect
-          RedirectConfig:
-            Protocol: HTTPS
-            Port: "443"
-            StatusCode: HTTP_301
-
-  PublicHttpsListener:
-    Type: AWS::ElasticLoadBalancingV2::Listener
-    Condition: HasAcmCertificate
-    Properties:
-      LoadBalancerArn: !Ref PublicAlb
-      Port: 443
-      Protocol: HTTPS
-      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
-      Certificates:
-        - CertificateArn: !Ref AcmCertificateArn
-      DefaultActions:
+      ListenerArn: !Ref PublicListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - '/api/*'
+              - '/uploads/*'
+      Actions:
         - Type: forward
-          TargetGroupArn: !Ref FrontendTargetGroup
+          TargetGroupArn: !Ref BackendPublicTargetGroup
 
   # --------------------------------------------------
-  # INTERNAL APPLICATION LOAD BALANCER (BFF -> API)
+  # FRONTEND LAUNCH TEMPLATE
+  # --------------------------------------------------
+
+  FrontendLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref InstanceProfileName
+        SecurityGroupIds:
+          - Fn::ImportValue:
+              Fn::Sub: '${ProjectName}-FrontendSgId'
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeType: gp3
+              VolumeSize: 8
+              Encrypted: true
+              DeleteOnTermination: true
+        UserData:
+          Fn::Base64:
+            Fn::Sub:
+              - |
+                #!/bin/bash
+                set -euxo pipefail
+
+                dnf install -y nodejs npm unzip python3
+
+                mkdir -p /opt/helpdesk
+                cd /opt/helpdesk
+
+                curl -fL '${GitHubRepoZip}' -o repo.zip
+                unzip -o repo.zip
+
+                SRC=$(find . -maxdepth 1 -type d -name 'helpdesk-cloud-*' | head -1)
+                test -n "$SRC"
+                ln -sfn "$SRC" /opt/helpdesk/source
+
+                cd /opt/helpdesk/source/app/frontend
+
+                npm install
+                NEXT_PUBLIC_API_URL=/api npm run build
+
+                cat >/etc/systemd/system/helpdesk-frontend.service <<'UNIT'
+                [Unit]
+                Description=HelpDesk Next.js frontend
+                After=network-online.target
+                Wants=network-online.target
+
+                [Service]
+                WorkingDirectory=/opt/helpdesk/source/app/frontend
+                Environment=NODE_ENV=production
+                Environment=PORT=3000
+                Environment=HOSTNAME=0.0.0.0
+                ExecStart=/usr/bin/npm start
+                Restart=always
+                RestartSec=5
+
+                [Install]
+                WantedBy=multi-user.target
+                UNIT
+
+                systemctl daemon-reload
+                systemctl enable --now helpdesk-frontend
+              - {}
+
+  FrontendAsg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      MinSize: '2'
+      MaxSize: '4'
+      DesiredCapacity: '2'
+      VPCZoneIdentifier:
+        - Fn::ImportValue:
+            Fn::Sub: '${ProjectName}-FrontendSubnetAId'
+        - Fn::ImportValue:
+            Fn::Sub: '${ProjectName}-FrontendSubnetBId'
+      LaunchTemplate:
+        LaunchTemplateId: !Ref FrontendLaunchTemplate
+        Version: !GetAtt FrontendLaunchTemplate.LatestVersionNumber
+      TargetGroupARNs:
+        - !Ref FrontendTargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 600
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+          PropagateAtLaunch: true
+
+  # --------------------------------------------------
+  # INTERNAL APPLICATION LOAD BALANCER
   # --------------------------------------------------
 
   InternalAlb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
-      Name: !Sub "${ProjectName}-internal-alb"
+      Name: !Sub '${ProjectName}-internal-alb'
       Scheme: internal
       Type: application
       Subnets:
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-LbSubnetAId"
+            Fn::Sub: '${ProjectName}-LbSubnetAId'
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-LbSubnetBId"
+            Fn::Sub: '${ProjectName}-LbSubnetBId'
       SecurityGroups:
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-AlbInternalSgId"
+            Fn::Sub: '${ProjectName}-AlbInternalSgId'
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -180,17 +266,14 @@ Resources:
     Properties:
       VpcId:
         Fn::ImportValue:
-          Fn::Sub: "${ProjectName}-VpcId"
+          Fn::Sub: '${ProjectName}-VpcId'
       Port: !Ref BackendPort
       Protocol: HTTP
       TargetType: instance
       HealthCheckEnabled: true
       HealthCheckPath: /health
-      HealthCheckIntervalSeconds: 30
-      HealthyThresholdCount: 2
-      UnhealthyThresholdCount: 3
       Matcher:
-        HttpCode: "200"
+        HttpCode: '200-399'
       Tags:
         - Key: Project
           Value: !Ref ProjectName
@@ -206,169 +289,7 @@ Resources:
           TargetGroupArn: !Ref BackendTargetGroup
 
   # --------------------------------------------------
-  # FRONTEND LAUNCH TEMPLATE & ASG (Next.js + BFF)
-  # --------------------------------------------------
-
-  FrontendLaunchTemplate:
-    Type: AWS::EC2::LaunchTemplate
-    Properties:
-      LaunchTemplateData:
-        ImageId: !Ref AmiId
-        InstanceType: !Ref InstanceType
-        IamInstanceProfile:
-          Name: !Ref InstanceProfileName
-        SecurityGroupIds:
-          - Fn::ImportValue:
-              Fn::Sub: "${ProjectName}-FrontendSgId"
-        MetadataOptions:
-          HttpTokens: required
-          HttpEndpoint: enabled
-        BlockDeviceMappings:
-          - DeviceName: /dev/xvda
-            Ebs:
-              VolumeType: gp3
-              VolumeSize: 16
-              Encrypted: true
-              DeleteOnTermination: true
-        UserData:
-          Fn::Base64:
-            Fn::Sub:
-              - |
-                #!/bin/bash
-                set -euxo pipefail
-
-                if [ ! -f /swapfile ]; then
-                  fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=128M count=16
-                  chmod 600 /swapfile
-                  mkswap /swapfile
-                  swapon /swapfile
-                fi
-
-                if dnf list available nodejs20 >/dev/null 2>&1; then
-                  dnf install -y nodejs20 nodejs20-npm unzip python3 amazon-cloudwatch-agent
-                else
-                  dnf install -y nodejs npm unzip python3 amazon-cloudwatch-agent
-                fi
-
-                NODE_BIN="$(command -v node || command -v node-20 || command -v node20)"
-                NPM_BIN="$(command -v npm || command -v npm-20 || command -v npm20)"
-                if [ ! -e /usr/bin/node ] && [ -n "$NODE_BIN" ]; then
-                  ln -sf "$NODE_BIN" /usr/bin/node
-                fi
-                if [ ! -e /usr/bin/npm ] && [ -n "$NPM_BIN" ]; then
-                  ln -sf "$NPM_BIN" /usr/bin/npm
-                fi
-
-                if ! command -v aws >/dev/null 2>&1; then
-                  cd /tmp
-                  curl -fL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o awscliv2.zip
-                  unzip -q awscliv2.zip
-                  ./aws/install
-                fi
-
-                mkdir -p /opt/helpdesk/source
-                cd /opt/helpdesk
-
-                if [ -n '${AppArtifactBucket}' ] && [ -n '${AppArtifactKey}' ]; then
-                  aws s3 cp "s3://${AppArtifactBucket}/${AppArtifactKey}" repo.tar.gz --region '${AWS::Region}'
-                  tar -xzf repo.tar.gz -C /opt/helpdesk/source
-                else
-                  curl -fL '${GitHubRepoZip}' -o repo.zip
-                  unzip -o repo.zip
-                  SRC="$(find . -maxdepth 1 -type d -name 'helpdesk-cloud-*' | head -1)"
-                  test -n "$SRC"
-                  rm -rf /opt/helpdesk/source
-                  ln -sfn "/opt/helpdesk/$SRC" /opt/helpdesk/source
-                fi
-
-                cd /opt/helpdesk/source/app/frontend
-                npm_config_fund=false npm_config_audit=false "$NPM_BIN" ci
-                NODE_OPTIONS="--max-old-space-size=1024" NEXT_PUBLIC_API_URL=/api "$NPM_BIN" run build
-
-                touch /var/log/helpdesk-frontend.log
-                chmod 640 /var/log/helpdesk-frontend.log
-
-                cat >/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<CWCFG
-                {
-                  "logs": {
-                    "logs_collected": {
-                      "files": {
-                        "collect_list": [
-                          {
-                            "file_path": "/var/log/helpdesk-frontend.log",
-                            "log_group_name": "/${ProjectName}/frontend",
-                            "log_stream_name": "{instance_id}-app"
-                          },
-                          {
-                            "file_path": "/var/log/cloud-init-output.log",
-                            "log_group_name": "/${ProjectName}/frontend",
-                            "log_stream_name": "{instance_id}-cloud-init"
-                          }
-                        ]
-                      }
-                    }
-                  }
-                }
-                CWCFG
-
-                /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
-                  -a fetch-config -m ec2 \
-                  -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s || true
-
-                cat >/etc/systemd/system/helpdesk-frontend.service <<UNIT
-                [Unit]
-                Description=HelpDesk Next.js frontend and BFF
-                After=network-online.target
-                Wants=network-online.target
-
-                [Service]
-                WorkingDirectory=/opt/helpdesk/source/app/frontend
-                Environment=NODE_ENV=production
-                Environment=PORT=${FrontendPort}
-                Environment=HOSTNAME=0.0.0.0
-                Environment=INTERNAL_API_URL=http://${InternalAlbDns}
-                ExecStart=$NPM_BIN start
-                StandardOutput=append:/var/log/helpdesk-frontend.log
-                StandardError=append:/var/log/helpdesk-frontend.log
-                Restart=always
-                RestartSec=5
-
-                [Install]
-                WantedBy=multi-user.target
-                UNIT
-
-                systemctl daemon-reload
-                systemctl enable --now helpdesk-frontend
-              - InternalAlbDns: !GetAtt InternalAlb.DNSName
-
-  FrontendAsg:
-    Type: AWS::AutoScaling::AutoScalingGroup
-    Properties:
-      MinSize: "2"
-      MaxSize: "4"
-      DesiredCapacity: "2"
-      VPCZoneIdentifier:
-        - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-FrontendSubnetAId"
-        - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-FrontendSubnetBId"
-      LaunchTemplate:
-        LaunchTemplateId: !Ref FrontendLaunchTemplate
-        Version: !GetAtt FrontendLaunchTemplate.LatestVersionNumber
-      TargetGroupARNs:
-        - !Ref FrontendTargetGroup
-      HealthCheckType: ELB
-      HealthCheckGracePeriod: 900
-      Tags:
-        - Key: Name
-          Value: !Sub "${ProjectName}-frontend"
-          PropagateAtLaunch: true
-        - Key: Project
-          Value: !Ref ProjectName
-          PropagateAtLaunch: true
-
-  # --------------------------------------------------
-  # BACKEND LAUNCH TEMPLATE & ASG (NestJS + RDS + S3 + SNS)
+  # BACKEND LAUNCH TEMPLATE
   # --------------------------------------------------
 
   BackendLaunchTemplate:
@@ -381,7 +302,7 @@ Resources:
           Name: !Ref InstanceProfileName
         SecurityGroupIds:
           - Fn::ImportValue:
-              Fn::Sub: "${ProjectName}-BackendSgId"
+              Fn::Sub: '${ProjectName}-BackendSgId'
         MetadataOptions:
           HttpTokens: required
           HttpEndpoint: enabled
@@ -389,7 +310,7 @@ Resources:
           - DeviceName: /dev/xvda
             Ebs:
               VolumeType: gp3
-              VolumeSize: 16
+              VolumeSize: 10
               Encrypted: true
               DeleteOnTermination: true
         UserData:
@@ -399,28 +320,9 @@ Resources:
                 #!/bin/bash
                 set -euxo pipefail
 
-                if [ ! -f /swapfile ]; then
-                  fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=128M count=16
-                  chmod 600 /swapfile
-                  mkswap /swapfile
-                  swapon /swapfile
-                fi
-
-                # curl-minimal est deja fourni par Amazon Linux 2023.
-                if dnf list available nodejs20 >/dev/null 2>&1; then
-                  dnf install -y nodejs20 nodejs20-npm unzip python3 amazon-cloudwatch-agent
-                else
-                  dnf install -y nodejs npm unzip python3 amazon-cloudwatch-agent
-                fi
-
-                NODE_BIN="$(command -v node || command -v node-20 || command -v node20)"
-                NPM_BIN="$(command -v npm || command -v npm-20 || command -v npm20)"
-                if [ ! -e /usr/bin/node ] && [ -n "$NODE_BIN" ]; then
-                  ln -sf "$NODE_BIN" /usr/bin/node
-                fi
-                if [ ! -e /usr/bin/npm ] && [ -n "$NPM_BIN" ]; then
-                  ln -sf "$NPM_BIN" /usr/bin/npm
-                fi
+                # curl-minimal est déjà fourni par Amazon Linux 2023.
+                # Ne pas installer le paquet curl : conflit DNF.
+                dnf install -y nodejs npm unzip python3
 
                 if ! command -v aws >/dev/null 2>&1; then
                   cd /tmp
@@ -429,71 +331,31 @@ Resources:
                   ./aws/install
                 fi
 
-                mkdir -p /opt/helpdesk/source
+                mkdir -p /opt/helpdesk
                 cd /opt/helpdesk
 
-                if [ -n '${AppArtifactBucket}' ] && [ -n '${AppArtifactKey}' ]; then
-                  aws s3 cp "s3://${AppArtifactBucket}/${AppArtifactKey}" repo.tar.gz --region '${AWS::Region}'
-                  tar -xzf repo.tar.gz -C /opt/helpdesk/source
-                else
-                  curl -fL '${GitHubRepoZip}' -o repo.zip
-                  unzip -o repo.zip
-                  SRC="$(find . -maxdepth 1 -type d -name 'helpdesk-cloud-*' | head -1)"
-                  test -n "$SRC"
-                  rm -rf /opt/helpdesk/source
-                  ln -sfn "/opt/helpdesk/$SRC" /opt/helpdesk/source
-                fi
+                curl -fL '${GitHubRepoZip}' -o repo.zip
+                unzip -o repo.zip
+
+                SRC=$(find . -maxdepth 1 -type d -name 'helpdesk-cloud-*' | head -1)
+                test -n "$SRC"
+                ln -sfn "$SRC" /opt/helpdesk/source
 
                 cd /opt/helpdesk/source/app/backend
-                rm -rf dist tsconfig.build.tsbuildinfo
-                npm_config_fund=false npm_config_audit=false "$NPM_BIN" ci
-                NODE_OPTIONS="--max-old-space-size=1024" "$NPM_BIN" run build
 
-                touch /var/log/helpdesk-backend.log
-                chmod 640 /var/log/helpdesk-backend.log
+                npm ci
+                npm run build
 
-                cat >/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<CWCFG
-                {
-                  "logs": {
-                    "logs_collected": {
-                      "files": {
-                        "collect_list": [
-                          {
-                            "file_path": "/var/log/helpdesk-backend.log",
-                            "log_group_name": "/${ProjectName}/backend",
-                            "log_stream_name": "{instance_id}-app"
-                          },
-                          {
-                            "file_path": "/var/log/cloud-init-output.log",
-                            "log_group_name": "/${ProjectName}/backend",
-                            "log_stream_name": "{instance_id}-cloud-init"
-                          }
-                        ]
-                      }
-                    }
-                  }
-                }
-                CWCFG
-
-                /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
-                  -a fetch-config -m ec2 \
-                  -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s || true
-
-                cat >/usr/local/bin/helpdesk-backend-start.sh <<SCRIPT
+                cat >/usr/local/bin/helpdesk-backend-start.sh <<'SCRIPT'
                 #!/bin/bash
                 set -euo pipefail
 
-                DB_SECRET_JSON="\$(aws secretsmanager get-secret-value --secret-id '${DbSecretArn}' --region '${AWS::Region}' --query SecretString --output text)"
-                JWT_SECRET_JSON="\$(aws secretsmanager get-secret-value --secret-id '${JwtSecretArn}' --region '${AWS::Region}' --query SecretString --output text)"
-                ADMIN_SECRET_JSON="\$(aws secretsmanager get-secret-value --secret-id '${AdminSeedSecretArn}' --region '${AWS::Region}' --query SecretString --output text)"
+                SECRET_JSON="$(aws secretsmanager get-secret-value --secret-id '${DbSecretArn}' --region '${AWS::Region}' --query SecretString --output text)"
 
-                DB_USER="\$(printf '%s' "\$DB_SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')"
-                DB_PASSWORD="\$(printf '%s' "\$DB_SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')"
-                JWT_SECRET="\$(printf '%s' "\$JWT_SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["jwtSecret"])')"
-                ADMIN_EMAIL="\$(printf '%s' "\$ADMIN_SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["email"])')"
-                ADMIN_PASSWORD="\$(printf '%s' "\$ADMIN_SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')"
+                DB_USER="$(printf '%s' "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')"
+                DB_PASSWORD="$(printf '%s' "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')"
 
-                unset DB_SECRET_JSON JWT_SECRET_JSON ADMIN_SECRET_JSON
+                unset SECRET_JSON
 
                 export DB_HOST='${DbEndpoint}'
                 export DB_PORT='${DbPort}'
@@ -502,26 +364,12 @@ Resources:
                 export DB_PASSWORD
                 export DB_SSL=true
                 export DB_TYPE=postgres
-                export JWT_SECRET
-                export S3_BUCKET_NAME='${AttachmentsBucketName}'
-                export SNS_TOPIC_ARN='${NotificationsTopicArn}'
                 export AWS_REGION='${AWS::Region}'
                 export NODE_ENV=production
-                export PORT='${BackendPort}'
+                export PORT=3001
 
                 cd /opt/helpdesk/source/app/backend
-
-                export ADMIN_EMAIL ADMIN_PASSWORD
-                for attempt in 1 2 3 4 5 6 7 8 9 10; do
-                  if "$NODE_BIN" dist/database/bootstrap.js; then
-                    break
-                  fi
-                  echo "Bootstrap DB retry \$attempt/10..." >&2
-                  sleep 5
-                done
-                unset ADMIN_EMAIL ADMIN_PASSWORD
-
-                exec "$NODE_BIN" dist/main.js
+                exec /usr/bin/node dist/main.js
                 SCRIPT
 
                 chmod 700 /usr/local/bin/helpdesk-backend-start.sh
@@ -535,8 +383,6 @@ Resources:
                 [Service]
                 Type=simple
                 ExecStart=/usr/local/bin/helpdesk-backend-start.sh
-                StandardOutput=append:/var/log/helpdesk-backend.log
-                StandardError=append:/var/log/helpdesk-backend.log
                 Restart=always
                 RestartSec=10
 
@@ -548,176 +394,46 @@ Resources:
                 systemctl enable --now helpdesk-backend
               - DbEndpoint:
                   Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-DbEndpoint"
+                    Fn::Sub: '${ProjectName}-DbEndpoint'
                 DbPort:
                   Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-DbPort"
+                    Fn::Sub: '${ProjectName}-DbPort'
                 DbName:
                   Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-DbName"
+                    Fn::Sub: '${ProjectName}-DbName'
                 DbSecretArn:
                   Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-DbSecretArn"
-                JwtSecretArn:
-                  Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-JwtSecretArn"
-                AdminSeedSecretArn:
-                  Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-AdminSeedSecretArn"
-                AttachmentsBucketName:
-                  Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-AttachmentsBucketName"
-                NotificationsTopicArn:
-                  Fn::ImportValue:
-                    Fn::Sub: "${ProjectName}-NotificationsTopicArn"
+                    Fn::Sub: '${ProjectName}-DbSecretArn'
 
   BackendAsg:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
-      MinSize: "2"
-      MaxSize: "4"
-      DesiredCapacity: "2"
+      MinSize: '2'
+      MaxSize: '4'
+      DesiredCapacity: '2'
       VPCZoneIdentifier:
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-BackendSubnetAId"
+            Fn::Sub: '${ProjectName}-BackendSubnetAId'
         - Fn::ImportValue:
-            Fn::Sub: "${ProjectName}-BackendSubnetBId"
+            Fn::Sub: '${ProjectName}-BackendSubnetBId'
       LaunchTemplate:
         LaunchTemplateId: !Ref BackendLaunchTemplate
         Version: !GetAtt BackendLaunchTemplate.LatestVersionNumber
       TargetGroupARNs:
         - !Ref BackendTargetGroup
+        - !Ref BackendPublicTargetGroup
       HealthCheckType: ELB
-      HealthCheckGracePeriod: 900
+      HealthCheckGracePeriod: 600
       Tags:
-        - Key: Name
-          Value: !Sub "${ProjectName}-backend"
-          PropagateAtLaunch: true
         - Key: Project
           Value: !Ref ProjectName
           PropagateAtLaunch: true
 
-  # --------------------------------------------------
-  # CLOUDWATCH ALARMS
-  # --------------------------------------------------
-
-  PublicAlb5xxAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: !Sub "${ProjectName}-public-alb-5xx"
-      AlarmDescription: Erreurs HTTP 5XX sur l'ALB public
-      Namespace: AWS/ApplicationELB
-      MetricName: HTTPCode_Target_5XX_Count
-      Dimensions:
-        - Name: LoadBalancer
-          Value: !GetAtt PublicAlb.LoadBalancerFullName
-      Statistic: Sum
-      Period: 60
-      EvaluationPeriods: 2
-      Threshold: 5
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-
-  FrontendUnhealthyHostAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: !Sub "${ProjectName}-frontend-unhealthy-hosts"
-      AlarmDescription: Au moins une instance frontend unhealthy
-      Namespace: AWS/ApplicationELB
-      MetricName: UnHealthyHostCount
-      Dimensions:
-        - Name: TargetGroup
-          Value: !GetAtt FrontendTargetGroup.TargetGroupFullName
-        - Name: LoadBalancer
-          Value: !GetAtt PublicAlb.LoadBalancerFullName
-      Statistic: Maximum
-      Period: 60
-      EvaluationPeriods: 2
-      Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-
-  BackendUnhealthyHostAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: !Sub "${ProjectName}-backend-unhealthy-hosts"
-      AlarmDescription: Au moins une instance backend unhealthy
-      Namespace: AWS/ApplicationELB
-      MetricName: UnHealthyHostCount
-      Dimensions:
-        - Name: TargetGroup
-          Value: !GetAtt BackendTargetGroup.TargetGroupFullName
-        - Name: LoadBalancer
-          Value: !GetAtt InternalAlb.LoadBalancerFullName
-      Statistic: Maximum
-      Period: 60
-      EvaluationPeriods: 2
-      Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-
-  FrontendHighCpuAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: !Sub "${ProjectName}-frontend-high-cpu"
-      AlarmDescription: CPU Frontend ASG >= 80%
-      Namespace: AWS/EC2
-      MetricName: CPUUtilization
-      Dimensions:
-        - Name: AutoScalingGroupName
-          Value: !Ref FrontendAsg
-      Statistic: Average
-      Period: 300
-      EvaluationPeriods: 2
-      Threshold: 80
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-
-  BackendHighCpuAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: !Sub "${ProjectName}-backend-high-cpu"
-      AlarmDescription: CPU Backend ASG >= 80%
-      Namespace: AWS/EC2
-      MetricName: CPUUtilization
-      Dimensions:
-        - Name: AutoScalingGroupName
-          Value: !Ref BackendAsg
-      Statistic: Average
-      Period: 300
-      EvaluationPeriods: 2
-      Threshold: 80
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-
-  RdsHighCpuAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: !Sub "${ProjectName}-rds-high-cpu"
-      AlarmDescription: CPU RDS PostgreSQL >= 80%
-      Namespace: AWS/RDS
-      MetricName: CPUUtilization
-      Dimensions:
-        - Name: DBInstanceIdentifier
-          Value: !Sub "${ProjectName}-postgres"
-      Statistic: Average
-      Period: 300
-      EvaluationPeriods: 2
-      Threshold: 80
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-
 Outputs:
+
   PublicAlbDns:
     Description: DNS de l'ALB public
     Value: !GetAtt PublicAlb.DNSName
-
-  ApplicationUrl:
-    Description: URL publique de la plateforme HelpDesk Cloud
-    Value: !If
-      - HasAcmCertificate
-      - !Sub "https://${PublicAlb.DNSName}"
-      - !Sub "http://${PublicAlb.DNSName}"
 
   FrontendAsgName:
     Description: Auto Scaling Group frontend
@@ -730,11 +446,3 @@ Outputs:
   BackendAsgName:
     Description: Auto Scaling Group backend
     Value: !Ref BackendAsg
-
-  FrontendTargetGroupArn:
-    Description: ARN du Target Group frontend
-    Value: !Ref FrontendTargetGroup
-
-  BackendTargetGroupArn:
-    Description: ARN du Target Group backend
-    Value: !Ref BackendTargetGroup
