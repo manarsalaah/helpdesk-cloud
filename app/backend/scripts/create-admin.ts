@@ -1,4 +1,4 @@
-
+import 'dotenv/config';
 import { DataSource, DataSourceOptions } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { getDatabaseConfig } from '../src/database/database.config';
