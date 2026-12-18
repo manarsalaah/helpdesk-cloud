@@ -1,4 +1,3 @@
-
 import {
   Controller,
   Get,
@@ -16,10 +15,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { mkdirSync } from 'fs';
-import { extname, join } from 'path';
-import { randomUUID } from 'crypto';
 import { Response } from 'express';
 
 import { TicketsService } from './tickets.service';
@@ -31,13 +26,7 @@ import {
   Priorite,
 } from '../database/entities-v2/enums';
 
-const uploadDirectory = join(process.cwd(), 'uploads', 'tickets');
-mkdirSync(uploadDirectory, { recursive: true });
 const attachmentInterceptor = FileInterceptor('file', {
-  storage: diskStorage({
-    destination: uploadDirectory,
-    filename: (_req, file, callback) => callback(null, `${randomUUID()}${extname(file.originalname).toLowerCase()}`),
-  }),
   limits: { fileSize: 10 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     const allowed = new Set([

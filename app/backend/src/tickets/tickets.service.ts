@@ -5,11 +5,15 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { createReadStream, existsSync } from 'fs';
-import { basename, join } from 'path';
+import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'fs';
+import { basename, extname, join } from 'path';
+import { randomUUID } from 'crypto';
+import { Readable } from 'stream';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { StreamableFile } from '@nestjs/common';
 
 import { Ticket } from '../database/entities-v2/ticket.entity';
@@ -26,6 +30,8 @@ import {
 
 @Injectable()
 export class TicketsService {
+  private readonly s3 = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
+
   constructor(
     @InjectRepository(Ticket)
     private readonly ticketRepo: Repository<Ticket>,
@@ -167,16 +173,47 @@ export class TicketsService {
   async addAttachment(id: string, user: Utilisateur, file: Express.Multer.File) {
     const ticket = await this.getTicket(id);
     this.checkAccess(ticket, user);
-    if (!file) throw new BadRequestException('Aucun fichier reçu');
+    if (!file?.buffer) throw new BadRequestException('Aucun fichier reçu');
 
-    const attachment = this.pieceJointeRepo.create({
-      nomFichier: file.originalname,
-      typeMime: file.mimetype,
-      taille: file.size,
-      cleS3: `tickets/${file.filename}`,
-      ticket,
-    });
-    await this.pieceJointeRepo.save(attachment);
+    const bucket = process.env.S3_BUCKET;
+    const objectKey = `tickets/${ticket.id}/${randomUUID()}${extname(file.originalname).toLowerCase()}`;
+    let storedKey: string;
+
+    if (bucket) {
+      try {
+        await this.s3.send(new PutObjectCommand({
+          Bucket: bucket,
+          Key: objectKey,
+          Body: file.buffer,
+          ContentType: file.mimetype,
+          ServerSideEncryption: 'AES256',
+        }));
+        storedKey = objectKey;
+      } catch (error) {
+        throw new ServiceUnavailableException('Impossible d’enregistrer la pièce jointe dans S3. Vérifiez les permissions IAM.');
+      }
+    } else {
+      // Stockage local conservé uniquement pour le développement sans bucket S3.
+      const directory = join(process.cwd(), 'uploads', 'tickets');
+      mkdirSync(directory, { recursive: true });
+      const filename = `${randomUUID()}${extname(file.originalname).toLowerCase()}`;
+      writeFileSync(join(directory, filename), file.buffer);
+      storedKey = `local:${filename}`;
+    }
+
+    try {
+      const attachment = this.pieceJointeRepo.create({
+        nomFichier: file.originalname,
+        typeMime: file.mimetype,
+        taille: file.size,
+        cleS3: storedKey,
+        ticket,
+      });
+      await this.pieceJointeRepo.save(attachment);
+    } catch (error) {
+      if (bucket) await this.s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey })).catch(() => undefined);
+      throw error;
+    }
     return this.findOne(id, user);
   }
 
@@ -188,16 +225,33 @@ export class TicketsService {
     });
     if (!attachment) throw new NotFoundException('Pièce jointe introuvable');
 
-    const safeName = basename(attachment.cleS3);
-    const filePath = join(process.cwd(), 'uploads', 'tickets', safeName);
-    if (!existsSync(filePath)) throw new NotFoundException('Fichier introuvable sur le serveur');
+    if (attachment.cleS3.startsWith('local:')) {
+      const safeName = basename(attachment.cleS3.slice('local:'.length));
+      const filePath = join(process.cwd(), 'uploads', 'tickets', safeName);
+      if (!existsSync(filePath)) throw new NotFoundException('Fichier introuvable sur le serveur');
+      return {
+        file: new StreamableFile(createReadStream(filePath)),
+        name: attachment.nomFichier,
+        mime: attachment.typeMime,
+      };
+    }
 
-    return {
-      file: new StreamableFile(createReadStream(filePath)),
-      name: attachment.nomFichier,
-      mime: attachment.typeMime,
-    };
+    const bucket = process.env.S3_BUCKET;
+    if (!bucket) throw new ServiceUnavailableException('Le bucket S3 n’est pas configuré.');
+    try {
+      const result = await this.s3.send(new GetObjectCommand({ Bucket: bucket, Key: attachment.cleS3 }));
+      if (!result.Body) throw new NotFoundException('Fichier introuvable dans S3');
+      return {
+        file: new StreamableFile(result.Body as Readable),
+        name: attachment.nomFichier,
+        mime: attachment.typeMime,
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      throw new ServiceUnavailableException('Impossible de télécharger la pièce jointe depuis S3.');
+    }
   }
+
 
   async findOne(id: string, user: Utilisateur) {
     const ticket = await this.getTicket(id);

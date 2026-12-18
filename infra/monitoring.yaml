@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: HelpDesk Cloud L6 - dashboard CloudWatch, alarmes CPU et notifications SNS
+Parameters:
+  ProjectName:
+    Type: String
+    Default: helpdesk
+  AlarmEmail:
+    Type: String
+    Description: Adresse email qui recevra les notifications (confirmation SNS requise)
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+  FrontendAsgName:
+    Type: String
+    Default: helpdesk-l4-application-FrontendAsg
+  BackendAsgName:
+    Type: String
+    Default: helpdesk-l4-application-BackendAsg
+  DbIdentifier:
+    Type: String
+    Default: helpdesk-postgres
+Resources:
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-alarms"
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+      TopicArn: !Ref AlarmTopic
+  FrontendCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-frontend-cpu-high"
+      AlarmDescription: CPU moyenne frontend supérieure à 75% pendant 2 périodes
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 75
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref FrontendAsgName
+      AlarmActions: [!Ref AlarmTopic]
+  BackendCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-backend-cpu-high"
+      AlarmDescription: CPU moyenne backend supérieure à 75% pendant 2 périodes
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 75
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref BackendAsgName
+      AlarmActions: [!Ref AlarmTopic]
+  DatabaseCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-rds-cpu-high"
+      AlarmDescription: CPU RDS supérieure à 75% pendant 2 périodes
+      Namespace: AWS/RDS
+      MetricName: CPUUtilization
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 75
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref DbIdentifier
+      AlarmActions: [!Ref AlarmTopic]
+  HelpDeskDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${ProjectName}-operations"
+      DashboardBody: !Sub |
+        {"widgets":[
+          {"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"metrics":[["AWS/EC2","CPUUtilization","AutoScalingGroupName","${FrontendAsgName}"],["AWS/EC2","CPUUtilization","AutoScalingGroupName","${BackendAsgName}"]],"period":300,"stat":"Average","region":"${AWS::Region}","title":"CPU - Frontend et Backend"}},
+          {"type":"metric","x":12,"y":0,"width":12,"height":6,"properties":{"metrics":[["AWS/RDS","CPUUtilization","DBInstanceIdentifier","${DbIdentifier}"],["AWS/RDS","DatabaseConnections","DBInstanceIdentifier","${DbIdentifier}"]],"period":300,"stat":"Average","region":"${AWS::Region}","title":"RDS - CPU et connexions"}}
+        ]}
+Outputs:
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
+  DashboardName:
+    Value: !Ref HelpDeskDashboard

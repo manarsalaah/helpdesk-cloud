@@ -1,19 +1,77 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+
 REGION="${AWS_REGION:-us-east-1}"
 PROJECT="${PROJECT_NAME:-helpdesk}"
-if [[ "${CONFIRM_DESTROY:-}" != "YES" ]]; then
-  echo "Suppression des stacks ${PROJECT}-* uniquement. RDS est configuré pour conserver un snapshot."
-  echo "Après vérification, relancez avec CONFIRM_DESTROY=YES."
+STACKS=(monitoring l4-application l5-data compute endpoints security nacl network)
+
+die() { printf 'ERREUR: %s\n' "$*" >&2; exit 1; }
+command -v aws >/dev/null 2>&1 || die "AWS CLI introuvable."
+[[ "$PROJECT" =~ ^[a-zA-Z][a-zA-Z0-9-]{1,40}$ ]] || die "PROJECT_NAME invalide."
+
+IDENTITY="$(aws sts get-caller-identity --region "$REGION" --query '[Account,Arn]' --output text)"
+printf 'Compte / identité AWS: %s\n' "$IDENTITY"
+printf 'Projet ciblé: %s | Région: %s\n' "$PROJECT" "$REGION"
+
+[[ "${CONFIRM_DESTROY:-}" == "YES" ]] || {
+  cat <<EOF
+AUCUNE RESSOURCE N'A ÉTÉ SUPPRIMÉE.
+Cette opération supprimera les stacks: ${PROJECT}-{${STACKS[*]}}.
+Le bucket S3 peut bloquer la suppression s'il contient des objets.
+La base RDS est configurée pour conserver un snapshot final; ce snapshot peut rester facturé.
+Pour confirmer, définissez CONFIRM_DESTROY=YES.
+EOF
   exit 2
-fi
-for name in l4-application l5-data compute endpoints security nacl network; do
+}
+[[ "${CONFIRM_PROJECT_NAME:-}" == "$PROJECT" ]] ||
+  die "Pour confirmer le bon projet, définissez aussi CONFIRM_PROJECT_NAME=$PROJECT."
+
+printf '\nStacks qui seront traitées:\n'
+found=0
+for name in "${STACKS[@]}"; do
   stack="${PROJECT}-${name}"
-  status="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$stack" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)"
+  status="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$stack" \
+    --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)"
   if [[ -n "$status" && "$status" != "None" ]]; then
-    echo ">>> Suppression $stack ($status)"
-    aws cloudformation delete-stack --region "$REGION" --stack-name "$stack"
-    aws cloudformation wait stack-delete-complete --region "$REGION" --stack-name "$stack"
+    printf '  %-32s %s\n' "$stack" "$status"
+    found=1
   fi
 done
-echo "Stacks HelpDesk supprimés. Vérifier séparément les snapshots RDS conservés et les coûts résiduels."
+[[ "$found" -eq 1 ]] || { echo "Aucune stack du projet trouvée."; exit 0; }
+
+read -r -p "Tapez exactement '${PROJECT}' pour lancer la suppression: " answer
+[[ "$answer" == "$PROJECT" ]] || { echo "Suppression annulée."; exit 0; }
+
+for name in "${STACKS[@]}"; do
+  stack="${PROJECT}-${name}"
+  status="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$stack" \
+    --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)"
+  if [[ -z "$status" || "$status" == "None" ]]; then
+    continue
+  fi
+  case "$status" in
+    DELETE_IN_PROGRESS) echo "$stack est déjà en cours de suppression." ;;
+    CREATE_IN_PROGRESS|UPDATE_IN_PROGRESS|UPDATE_ROLLBACK_IN_PROGRESS|\
+    UPDATE_COMPLETE_CLEANUP_IN_PROGRESS|REVIEW_IN_PROGRESS)
+      die "$stack est dans l'état $status; arrêt pour éviter une suppression concurrente."
+      ;;
+  esac
+  printf '\n>>> Suppression de %s (%s)\n' "$stack" "$status"
+  aws cloudformation delete-stack --region "$REGION" --stack-name "$stack"
+  if ! aws cloudformation wait stack-delete-complete --region "$REGION" --stack-name "$stack"; then
+    echo "Échec de suppression de $stack. Les stacks suivantes ne seront pas supprimées." >&2
+    echo "Inspectez les événements CloudFormation et les ressources qui empêchent la suppression." >&2
+    exit 1
+  fi
+done
+
+cat <<EOF
+
+Suppression des stacks terminée.
+Contrôles manuels indispensables:
+  - snapshots RDS conservés;
+  - bucket S3 et éventuels objets/versioning;
+  - Elastic IP / NAT Gateway / VPC endpoints restants;
+  - volumes EBS et autres ressources détachées;
+  - coûts encore visibles dans Billing / Cost Explorer.
+EOF

@@ -1,10 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: HelpDesk Cloud - L3 - Reseau v4 (VPC, 10 sous-reseaux sur 2 AZ en 4 couches + LB interne, routage, NAT regional, endpoint S3)
+Description: HelpDesk Cloud - L3 - Reseau avec 10 sous-reseaux sur 2 AZ, NAT Gateway zonal unique partage et endpoint S3
 
-# Architecture : docs/architecture.jpg (v4).
-# Acces sortant (L3, section 5.3) : un NAT Gateway REGIONAL unique (ressource du VPC, hors sous-reseau),
-# cible de la route 0.0.0.0/0 des tables privees. Plan B : NatMode=zonal (NAT classique dans le sous-reseau public A)
-# si le Learner Lab refuse le NAT regional.
+# Architecture : architecture avec un NAT Gateway classique unique dans PublicSubnetA.
+# Les routes par defaut des deux tables privees pointent vers ce NAT partage.
+# Les sous-reseaux de donnees restent isoles d Internet ; le trafic S3 utilise le Gateway Endpoint.
 
 Parameters:
   ProjectName:
@@ -15,9 +14,9 @@ Parameters:
     Default: 10.0.0.0/16
   NatMode:
     Type: String
-    Default: regional
+    Default: zonal
     AllowedValues: [regional, zonal]
-    Description: regional = NAT Gateway regional (cible) ; zonal = plan B (1 NAT classique dans le sous-reseau public A)
+    Description: zonal = un seul NAT Gateway classique dans le sous-reseau public A, partage par les deux AZ
   PublicSubnetACidr:
     Type: String
     Default: 10.0.1.0/24

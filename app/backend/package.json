@@ -12,7 +12,8 @@
     "start:prod": "node dist/main.js",
     "migration:run": "typeorm-ts-node-commonjs -d src/database/data-source.ts migration:run",
     "migration:revert": "typeorm-ts-node-commonjs -d src/database/data-source.ts migration:revert",
-    "migration:show": "typeorm-ts-node-commonjs -d src/database/data-source.ts migration:show"
+    "migration:show": "typeorm-ts-node-commonjs -d src/database/data-source.ts migration:show",
+    "db:bootstrap": "ts-node scripts/bootstrap-db.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.693.0",

@@ -21,7 +21,7 @@ Parameters:
 
   GitHubRepoZip:
     Type: String
-    Default: https://github.com/manarsalaah/helpdesk-cloud/archive/refs/heads/main.zip
+    Default: https://github.com/manarsalaah/helpdesk-cloud/archive/refs/heads/feature/database-redesign.zip
 
   FrontendPort:
     Type: Number
@@ -37,31 +37,7 @@ Resources:
   # SECURITY GROUP RULES
   # --------------------------------------------------
 
-  PublicAlbFromInternet:
-    Type: AWS::EC2::SecurityGroupIngress
-    Properties:
-      GroupId:
-        Fn::ImportValue:
-          Fn::Sub: '${ProjectName}-AlbPublicSgId'
-      IpProtocol: tcp
-      FromPort: 80
-      ToPort: 80
-      CidrIp: 0.0.0.0/0
-      Description: HTTP public access to HelpDesk
-
-  BackendFromPublicAlb:
-    Type: AWS::EC2::SecurityGroupIngress
-    Properties:
-      GroupId:
-        Fn::ImportValue:
-          Fn::Sub: '${ProjectName}-BackendSgId'
-      IpProtocol: tcp
-      FromPort: !Ref BackendPort
-      ToPort: !Ref BackendPort
-      SourceSecurityGroupId:
-        Fn::ImportValue:
-          Fn::Sub: '${ProjectName}-AlbPublicSgId'
-      Description: API depuis ALB public
+  
 
   # --------------------------------------------------
   # PUBLIC APPLICATION LOAD BALANCER
@@ -102,23 +78,6 @@ Resources:
         - Key: Project
           Value: !Ref ProjectName
 
-  BackendPublicTargetGroup:
-    Type: AWS::ElasticLoadBalancingV2::TargetGroup
-    Properties:
-      VpcId:
-        Fn::ImportValue:
-          Fn::Sub: '${ProjectName}-VpcId'
-      Port: !Ref BackendPort
-      Protocol: HTTP
-      TargetType: instance
-      HealthCheckEnabled: true
-      HealthCheckPath: /health
-      Matcher:
-        HttpCode: '200-399'
-      Tags:
-        - Key: Project
-          Value: !Ref ProjectName
-
   PublicListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
     Properties:
@@ -128,21 +87,6 @@ Resources:
       DefaultActions:
         - Type: forward
           TargetGroupArn: !Ref FrontendTargetGroup
-
-  PublicApiListenerRule:
-    Type: AWS::ElasticLoadBalancingV2::ListenerRule
-    Properties:
-      ListenerArn: !Ref PublicListener
-      Priority: 10
-      Conditions:
-        - Field: path-pattern
-          PathPatternConfig:
-            Values:
-              - '/api/*'
-              - '/uploads/*'
-      Actions:
-        - Type: forward
-          TargetGroupArn: !Ref BackendPublicTargetGroup
 
   # --------------------------------------------------
   # FRONTEND LAUNCH TEMPLATE
@@ -190,7 +134,8 @@ Resources:
 
                 cd /opt/helpdesk/source/app/frontend
 
-                npm install
+                npm ci
+                export INTERNAL_API_URL="http://${InternalAlb.DNSName}"
                 NEXT_PUBLIC_API_URL=/api npm run build
 
                 cat >/etc/systemd/system/helpdesk-frontend.service <<'UNIT'
@@ -204,6 +149,7 @@ Resources:
                 Environment=NODE_ENV=production
                 Environment=PORT=3000
                 Environment=HOSTNAME=0.0.0.0
+                Environment=INTERNAL_API_URL=http://${InternalAlb.DNSName}
                 ExecStart=/usr/bin/npm start
                 Restart=always
                 RestartSec=5
@@ -357,6 +303,15 @@ Resources:
 
                 unset SECRET_JSON
 
+                JWT_SECRET="$(aws secretsmanager get-secret-value --secret-id '${JwtSecretArn}' --region '${AWS::Region}' --query SecretString --output text)"
+                export JWT_SECRET
+
+                ADMIN_JSON="$(aws secretsmanager get-secret-value --secret-id '${AdminSecretArn}' --region '${AWS::Region}' --query SecretString --output text)"
+                export ADMIN_NAME="$(printf '%s' "$ADMIN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+                export ADMIN_EMAIL="$(printf '%s' "$ADMIN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["email"])')"
+                export ADMIN_PASSWORD="$(printf '%s' "$ADMIN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')"
+                unset ADMIN_JSON
+
                 export DB_HOST='${DbEndpoint}'
                 export DB_PORT='${DbPort}'
                 export DB_NAME='${DbName}'
@@ -367,8 +322,10 @@ Resources:
                 export AWS_REGION='${AWS::Region}'
                 export NODE_ENV=production
                 export PORT=3001
+                export S3_BUCKET='${AttachmentsBucketName}'
 
                 cd /opt/helpdesk/source/app/backend
+                npm run db:bootstrap
                 exec /usr/bin/node dist/main.js
                 SCRIPT
 
@@ -404,7 +361,15 @@ Resources:
                 DbSecretArn:
                   Fn::ImportValue:
                     Fn::Sub: '${ProjectName}-DbSecretArn'
-
+                JwtSecretArn:
+                  Fn::ImportValue:
+                    Fn::Sub: '${ProjectName}-JwtSecretArn'
+                AdminSecretArn:
+                  Fn::ImportValue:
+                    Fn::Sub: '${ProjectName}-AdminSecretArn'
+                AttachmentsBucketName:
+                  Fn::ImportValue:
+                    Fn::Sub: '${ProjectName}-AttachmentsBucketName'
   BackendAsg:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
@@ -421,7 +386,6 @@ Resources:
         Version: !GetAtt BackendLaunchTemplate.LatestVersionNumber
       TargetGroupARNs:
         - !Ref BackendTargetGroup
-        - !Ref BackendPublicTargetGroup
       HealthCheckType: ELB
       HealthCheckGracePeriod: 600
       Tags:

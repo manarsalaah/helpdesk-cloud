@@ -2,8 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: HelpDesk Cloud - L3 - NACL par couche de sous-reseaux (sans etat, regles entrantes ET sortantes)
 
 # Une NACL par couche, appliquee aux sous-reseaux A et B. Les NACL sont SANS ETAT : chaque flux a une regle de
-# requete et une regle de retour sur les ports ephemeres 1024-65535. Le NAT regional n'est dans aucun sous-reseau :
-# aucune NACL de sous-reseau ne s'applique a lui.
+# requete et une regle de retour sur les ports ephemeres 1024-65535. Le NAT Gateway classique unique est place
+# dans PublicSubnetA : la NACL publique autorise ses sorties HTTP/HTTPS et les retours sur ports ephemeres.
 
 Parameters:
   ProjectName:
@@ -11,8 +11,9 @@ Parameters:
     Default: helpdesk
   NatMode:
     Type: String
-    Default: regional
+    Default: zonal
     AllowedValues: [regional, zonal]
+    Description: Doit etre identique au parametre NatMode de infra/network.yaml (zonal pour un NAT classique partage).
   FrontendPort:
     Type: Number
     Default: 3000
@@ -23,15 +24,15 @@ Parameters:
     Description: Port NestJS
   InternalAlbPort:
     Type: Number
-    Default: 443
-    Description: Port du listener du LB interne
+    Default: 80
+    Description: Port HTTP du listener de l'ALB interne
 
 Conditions:
   UseZonalNat: !Equals [!Ref NatMode, zonal]
 
 Resources:
 
-  # ALB public : 80/443 depuis Internet (filtrage CloudFront fait par SG-ALB-pub), vers le frontend sur son port. Les regles 'zonal' ne servent qu'au plan B (NAT classique dans ce sous-reseau).
+ # Sous-reseau public : HTTP 80 entrant pour l'ALB ; regles supplementaires pour le NAT Gateway classique unique dans PublicSubnetA.
   NaclPublic:
     Type: AWS::EC2::NetworkAcl
     Properties:
@@ -63,6 +64,7 @@ Resources:
       CidrBlock: "0.0.0.0/0"
       PortRange: { From: 80, To: 80 }
 
+# Sous-reseau public : HTTP 80 entrant pour l'ALB ; TCP 443 depuis le VPC pour le trafic HTTPS sortant via le NAT.
   NaclPublicIn110:
     Type: AWS::EC2::NetworkAclEntry
     Properties:
@@ -71,8 +73,10 @@ Resources:
       Protocol: 6
       RuleAction: allow
       Egress: false
-      CidrBlock: "0.0.0.0/0"
-      PortRange: { From: 443, To: 443 }
+      CidrBlock: { "Fn::ImportValue": !Sub "${ProjectName}-VpcCidr" }
+      PortRange:
+        From: 443
+        To: 443
 
   NaclPublicIn120:
     Type: AWS::EC2::NetworkAclEntry
@@ -206,6 +210,16 @@ Resources:
       Protocol: 6
       RuleAction: allow
       Egress: false
+      CidrBlock: { "Fn::ImportValue": !Sub "${ProjectName}-VpcCidr" }
+      PortRange: { From: 1024, To: 65535 }
+  NaclFrontendIn130:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref NaclFrontend
+      RuleNumber: 130
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
       CidrBlock: "0.0.0.0/0"
       PortRange: { From: 1024, To: 65535 }
 
@@ -254,7 +268,7 @@ Resources:
       PortRange: { From: 1024, To: 65535 }
 
 
-  # LB interne : 443 depuis le frontend ; vers le backend sur son port.
+  # LB interne : 80 depuis le frontend ; vers le backend sur son port.
   NaclLb:
     Type: AWS::EC2::NetworkAcl
     Properties:
@@ -434,6 +448,17 @@ Resources:
     Properties:
       NetworkAclId: !Ref NaclBackend
       RuleNumber: 160
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: { "Fn::ImportValue": !Sub "${ProjectName}-VpcCidr" }
+      PortRange: { From: 1024, To: 65535 }
+
+  NaclBackendIn170:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref NaclBackend
+      RuleNumber: 170
       Protocol: 6
       RuleAction: allow
       Egress: false

@@ -6,6 +6,9 @@ Parameters:
   DbAllocatedStorage: {Type: Number, Default: 20, MinValue: 20, MaxValue: 100}
   DbName: {Type: String, Default: helpdesk}
   DbUsername: {Type: String, Default: helpdeskadmin, MinLength: 1, MaxLength: 16}
+  AdminName: {Type: String, Default: Administrateur HelpDesk}
+  AdminEmail: {Type: String, Default: admin@helpdesk.local}
+  InstanceRoleName: {Type: String, Default: LabRole}
 Resources:
   AttachmentsBucket:
     Type: AWS::S3::Bucket
@@ -25,6 +28,17 @@ Resources:
             Status: Enabled
             AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
       Tags: [{Key: Project, Value: !Ref ProjectName}]
+  AdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ProjectName}/application/admin'
+      Description: Identifiants initiaux de l’administrateur HelpDesk (à consulter puis changer)
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"name":"${AdminName}","email":"${AdminEmail}"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludePunctuation: true
+      Tags: [{Key: Project, Value: !Ref ProjectName}]
   AttachmentsBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -32,6 +46,12 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
+          - Sid: AllowApplicationRoleObjectAccess
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${InstanceRoleName}'
+            Action: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject']
+            Resource: !Sub '${AttachmentsBucket.Arn}/*'
           - Sid: DenyInsecureTransport
             Effect: Deny
             Principal: '*'
@@ -49,6 +69,17 @@ Resources:
         PasswordLength: 24
         ExcludePunctuation: true
       Tags: [{Key: Project, Value: !Ref ProjectName}]
+  JwtSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ProjectName}/application/jwt'
+      Description: Secret JWT de l'application HelpDesk
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
@@ -64,7 +95,7 @@ Resources:
     Properties:
       DBInstanceIdentifier: !Sub '${ProjectName}-postgres'
       Engine: postgres
-      EngineVersion: '18.3'
+      EngineVersion: '17.11'
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: !Ref DbAllocatedStorage
       StorageType: gp3
@@ -82,9 +113,42 @@ Resources:
       CopyTagsToSnapshot: true
       Tags: [{Key: Project, Value: !Ref ProjectName}]
 Outputs:
-  DbEndpoint: {Value: !GetAtt Database.Endpoint.Address, Export: {Name: !Sub '${ProjectName}-DbEndpoint'}}
-  DbPort: {Value: !GetAtt Database.Endpoint.Port, Export: {Name: !Sub '${ProjectName}-DbPort'}}
-  DbName: {Value: !Ref DbName, Export: {Name: !Sub '${ProjectName}-DbName'}}
-  DbUsername: {Value: !Ref DbUsername, Export: {Name: !Sub '${ProjectName}-DbUsername'}}
-  DbSecretArn: {Value: !Ref DatabaseSecret, Export: {Name: !Sub '${ProjectName}-DbSecretArn'}}
-  AttachmentsBucketName: {Value: !Ref AttachmentsBucket, Export: {Name: !Sub '${ProjectName}-AttachmentsBucketName'}}
+  DbEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+    Export:
+      Name: !Sub '${ProjectName}-DbEndpoint'
+
+  DbPort:
+    Value: !GetAtt Database.Endpoint.Port
+    Export:
+      Name: !Sub '${ProjectName}-DbPort'
+
+  DbName:
+    Value: !Ref DbName
+    Export:
+      Name: !Sub '${ProjectName}-DbName'
+
+  DbUsername:
+    Value: !Ref DbUsername
+    Export:
+      Name: !Sub '${ProjectName}-DbUsername'
+
+  DbSecretArn:
+    Value: !Ref DatabaseSecret
+    Export:
+      Name: !Sub '${ProjectName}-DbSecretArn'
+
+  AttachmentsBucketName:
+    Value: !Ref AttachmentsBucket
+    Export:
+      Name: !Sub '${ProjectName}-AttachmentsBucketName'
+
+  JwtSecretArn:
+    Value: !Ref JwtSecret
+    Export:
+      Name: !Sub '${ProjectName}-JwtSecretArn'
+
+  AdminSecretArn:
+    Value: !Ref AdminSecret
+    Export:
+      Name: !Sub '${ProjectName}-AdminSecretArn'
