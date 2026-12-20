@@ -15,6 +15,7 @@ import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { StreamableFile } from '@nestjs/common';
+import { NotificationsService } from '../notifications/notifications.service';
 
 import { Ticket } from '../database/entities-v2/ticket.entity';
 import { Utilisateur } from '../database/entities-v2/utilisateur.entity';
@@ -52,6 +53,8 @@ export class TicketsService {
     private readonly historiqueRepo: Repository<HistoriqueTicket>,
 
     private readonly dataSource: DataSource,
+
+    private readonly notifications: NotificationsService,
   ) {}
 
   private async getTicket(id: string): Promise<Ticket> {
@@ -82,6 +85,31 @@ export class TicketsService {
       ticket.technicienAssigne?.id !== user.id
     ) {
       throw new ForbiddenException('Accès réservé au technicien assigné à ce ticket');
+    }
+  }
+
+  private mailInfo(ticket: Ticket) {
+    return {
+      id: ticket.id,
+      titre: ticket.titre,
+      description: ticket.description,
+      priorite: ticket.priorite,
+      etat: ticket.etat,
+      categorie: ticket.categorie?.nom,
+    };
+  }
+
+  /** Mail au client (créateur) après un changement d'état. Jamais bloquant. */
+  private notifyClient(ticket: Ticket, commentaire?: string): void {
+    try {
+      this.notifications.notifyClientStatus(
+        ticket.createur?.email,
+        ticket.createur?.nom,
+        this.mailInfo(ticket),
+        commentaire,
+      );
+    } catch {
+      /* une erreur de mail ne doit jamais casser l'API */
     }
   }
 
@@ -318,6 +346,8 @@ export class TicketsService {
 
     const savedTicket = await this.ticketRepo.save(ticket);
 
+    this.notifyClient(savedTicket);
+
     return this.findOne(savedTicket.id, user);
   }
 
@@ -350,6 +380,8 @@ export class TicketsService {
         'Ticket approuvé par l’administrateur',
       );
     });
+
+    this.notifyClient(ticket);
 
     return this.findOne(id, user);
   }
@@ -393,6 +425,8 @@ export class TicketsService {
       );
     });
 
+    this.notifyClient(ticket);
+
     return this.findOne(id, user);
   }
 
@@ -420,6 +454,17 @@ export class TicketsService {
 
     ticket.technicienAssigne = technicien;
     await this.ticketRepo.save(ticket);
+
+    try {
+      this.notifications.notifyTechnicianAssigned(
+        technicien.email,
+        technicien.nom,
+        this.mailInfo(ticket),
+        ticket.createur?.nom,
+      );
+    } catch {
+      /* non bloquant */
+    }
 
     return this.findOne(id, user);
   }
@@ -572,6 +617,8 @@ export class TicketsService {
         commentaire || 'Ticket résolu',
       );
     });
+
+    this.notifyClient(ticket, commentaire);
 
     return this.findOne(id, user);
   }

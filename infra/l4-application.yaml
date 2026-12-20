@@ -31,6 +31,11 @@ Parameters:
     Type: Number
     Default: 3001
 
+  MailFrom:
+    Type: String
+    Default: ''
+    Description: Adresse expediteur SES verifiee (vide = envoi de mails desactive)
+
 Resources:
 
   # --------------------------------------------------
@@ -323,6 +328,8 @@ Resources:
                 export NODE_ENV=production
                 export PORT=3001
                 export S3_BUCKET='${AttachmentsBucketName}'
+                export MAIL_FROM='${MailFrom}'
+                export APP_URL='${AppUrl}'
 
                 cd /opt/helpdesk/source/app/backend
                 npm run db:bootstrap
@@ -370,6 +377,9 @@ Resources:
                 AttachmentsBucketName:
                   Fn::ImportValue:
                     Fn::Sub: '${ProjectName}-AttachmentsBucketName'
+                MailFrom: !Ref MailFrom
+                AppUrl:
+                  Fn::Sub: 'http://${PublicAlb.DNSName}'
   BackendAsg:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:

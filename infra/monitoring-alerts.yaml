@@ -1,0 +1,412 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: HelpDesk Cloud - Alertes par mail (CloudWatch / EventBridge -> Lambda -> SNS -> e-mail)
+
+# Chaine : alarme CloudWatch ou evenement RDS/ASG -> EventBridge -> Lambda (formate) -> SNS -> e-mail.
+# La Lambda utilise LabRole (AWS Academy interdit la creation de roles IAM).
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: helpdesk
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Email a abonner (laisser vide si ExistingTopicArn est fourni)
+  ExistingTopicArn:
+    Type: String
+    Default: ""
+    Description: Topic SNS deja existant et deja confirme (ex. helpdesk-alarms). Vide = en creer un nouveau
+  LambdaRoleName:
+    Type: String
+    Default: LabRole
+  FrontendAsgName:
+    Type: String
+  BackendAsgName:
+    Type: String
+  DbIdentifier:
+    Type: String
+    Default: helpdesk-postgres
+  PublicAlbFullName:
+    Type: String
+    Description: ex. app/helpdesk-public-alb/50dc6c495c0c9188
+  InternalAlbFullName:
+    Type: String
+  FrontendTgFullName:
+    Type: String
+    Description: ex. targetgroup/helpd-Front-XXXX/73e2d6bc24d8a067
+  BackendTgFullName:
+    Type: String
+  Errors5xxThreshold:
+    Type: Number
+    Default: 5
+  Errors4xxThreshold:
+    Type: Number
+    Default: 10
+  EnableTerminationHook:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Retient 60 s la terminaison d'une instance ASG pour que l'alerte parte AVANT son remplacement
+
+Conditions:
+  CreateTopic: !Equals [!Ref ExistingTopicArn, ""]
+  CreateSubscription: !And
+    - !Equals [!Ref ExistingTopicArn, ""]
+    - !Not [!Equals [!Ref AlarmEmail, ""]]
+  UseHook: !Equals [!Ref EnableTerminationHook, "true"]
+
+Resources:
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Condition: CreateTopic
+    Properties:
+      TopicName: !Sub "${ProjectName}-alerts"
+
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: CreateSubscription
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+      TopicArn: !Ref AlertTopic
+
+  # ---------------------------------------------------------------- Lambda
+  AlertFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-alert-formatter"
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 30
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/${LambdaRoleName}"
+      Environment:
+        Variables:
+          TOPIC_ARN: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingTopicArn]
+      Code:
+        ZipFile: |
+          import json, os, boto3
+          sns = boto3.client("sns")
+          TOPIC = os.environ["TOPIC_ARN"]
+
+          def build(event):
+              src = event.get("source", "")
+              dt = event.get("detail-type", "")
+              d = event.get("detail", {}) or {}
+              when = event.get("time", "")
+              region = event.get("region", "")
+              if src == "aws.cloudwatch":
+                  st = d.get("state", {})
+                  prev = d.get("previousState", {}).get("value", "?")
+                  subject = "[ALERTE CloudWatch] %s -> %s" % (d.get("alarmName"), st.get("value"))
+                  body = ("Alarme : %s\nEtat : %s (avant : %s)\nRaison : %s\nDescription : %s\nHeure : %s\nRegion : %s"
+                          % (d.get("alarmName"), st.get("value"), prev, st.get("reason"),
+                             d.get("configuration", {}).get("description", ""), when, region))
+              elif src == "aws.rds":
+                  subject = "[ALERTE RDS] %s : %s" % (d.get("SourceIdentifier"), d.get("EventID"))
+                  body = ("Instance RDS : %s\nEvenement : %s\nCategories : %s\nMessage : %s\nHeure : %s"
+                          % (d.get("SourceIdentifier"), d.get("EventID"),
+                             ", ".join(d.get("EventCategories", [])), d.get("Message"), when))
+              elif src == "aws.autoscaling":
+                  asg = d.get("AutoScalingGroupName", "?")
+                  inst = d.get("EC2InstanceId", "?")
+                  if "Lifecycle" in dt:
+                      subject = "[ASG] Instance %s en cours de remplacement (%s)" % (inst, asg)
+                  elif "Launch Successful" in dt:
+                      subject = "[ASG] Nouvelle instance creee %s (%s)" % (inst, asg)
+                  elif "Launch Unsuccessful" in dt:
+                      subject = "[ASG] ECHEC creation d'instance (%s)" % asg
+                  else:
+                      subject = "[ASG] %s : %s (%s)" % (dt, inst, asg)
+                  body = ("Evenement : %s\nASG : %s\nInstance : %s\nCause : %s\nHeure : %s"
+                          % (dt, asg, inst, d.get("Cause") or d.get("Description", ""), when))
+              else:
+                  subject = "[ALERTE] %s" % dt
+                  body = json.dumps(event, indent=2)
+              return subject[:100].replace("\n", " "), body
+
+          def handler(event, context):
+              print(json.dumps(event))
+              subject, body = build(event)
+              sns.publish(TopicArn=TOPIC, Subject=subject, Message=body)
+              return {"sent": subject}
+
+  AlertFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-alert-formatter"
+      RetentionInDays: 7
+
+  # ----------------------------------------------------------- EventBridge
+  AlarmRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${ProjectName}-alert-cloudwatch-alarms"
+      EventPattern:
+        source: ["aws.cloudwatch"]
+        detail-type: ["CloudWatch Alarm State Change"]
+        detail:
+          alarmName:
+            - prefix: !Sub "${ProjectName}-alert-"
+          state:
+            value: ["ALARM"]
+      Targets:
+        - Id: lambda
+          Arn: !GetAtt AlertFunction.Arn
+
+  RdsEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${ProjectName}-alert-rds-events"
+      EventPattern:
+        source: ["aws.rds"]
+        detail-type: ["RDS DB Instance Event"]
+        detail:
+          SourceIdentifier: [!Ref DbIdentifier]
+          EventCategories: ["failover", "failure", "availability"]
+      Targets:
+        - Id: lambda
+          Arn: !GetAtt AlertFunction.Arn
+
+  AsgEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${ProjectName}-alert-asg-events"
+      EventPattern:
+        source: ["aws.autoscaling"]
+        detail-type:
+          - "EC2 Instance-terminate Lifecycle Action"
+          - "EC2 Instance Launch Successful"
+          - "EC2 Instance Launch Unsuccessful"
+          - "EC2 Instance Terminate Successful"
+        detail:
+          AutoScalingGroupName: [!Ref FrontendAsgName, !Ref BackendAsgName]
+      Targets:
+        - Id: lambda
+          Arn: !GetAtt AlertFunction.Arn
+
+  AlarmRulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AlertFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AlarmRule.Arn
+  RdsRulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AlertFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt RdsEventRule.Arn
+  AsgRulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AlertFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AsgEventRule.Arn
+
+  # Retient la terminaison 60 s : l'evenement part tout de suite, le remplacement ensuite.
+  FrontendTerminationHook:
+    Type: AWS::AutoScaling::LifecycleHook
+    Condition: UseHook
+    Properties:
+      AutoScalingGroupName: !Ref FrontendAsgName
+      LifecycleHookName: !Sub "${ProjectName}-alert-before-terminate"
+      LifecycleTransition: autoscaling:EC2_INSTANCE_TERMINATING
+      HeartbeatTimeout: 60
+      DefaultResult: CONTINUE
+  BackendTerminationHook:
+    Type: AWS::AutoScaling::LifecycleHook
+    Condition: UseHook
+    Properties:
+      AutoScalingGroupName: !Ref BackendAsgName
+      LifecycleHookName: !Sub "${ProjectName}-alert-before-terminate"
+      LifecycleTransition: autoscaling:EC2_INSTANCE_TERMINATING
+      HeartbeatTimeout: 60
+      DefaultResult: CONTINUE
+
+  # ---------------------------------------------------------------- Alarmes
+  Frontend5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-public-alb-5xx"
+      AlarmDescription: Erreurs 5xx (ALB ou frontend) sur l'ALB public
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: !Ref Errors5xxThreshold
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      Metrics:
+        - Id: e1
+          Expression: "FILL(m1,0)+FILL(m2,0)"
+          Label: 5xx
+          ReturnData: true
+        - Id: m1
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApplicationELB
+              MetricName: HTTPCode_ELB_5XX_Count
+              Dimensions: [{Name: LoadBalancer, Value: !Ref PublicAlbFullName}]
+            Period: 60
+            Stat: Sum
+        - Id: m2
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApplicationELB
+              MetricName: HTTPCode_Target_5XX_Count
+              Dimensions: [{Name: LoadBalancer, Value: !Ref PublicAlbFullName}]
+            Period: 60
+            Stat: Sum
+
+  Backend5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-internal-alb-5xx"
+      AlarmDescription: Erreurs 5xx (ALB ou backend) sur l'ALB interne
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: !Ref Errors5xxThreshold
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      Metrics:
+        - Id: e1
+          Expression: "FILL(m1,0)+FILL(m2,0)"
+          Label: 5xx
+          ReturnData: true
+        - Id: m1
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApplicationELB
+              MetricName: HTTPCode_ELB_5XX_Count
+              Dimensions: [{Name: LoadBalancer, Value: !Ref InternalAlbFullName}]
+            Period: 60
+            Stat: Sum
+        - Id: m2
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApplicationELB
+              MetricName: HTTPCode_Target_5XX_Count
+              Dimensions: [{Name: LoadBalancer, Value: !Ref InternalAlbFullName}]
+            Period: 60
+            Stat: Sum
+
+  Public4xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-public-alb-4xx"
+      AlarmDescription: Erreurs 4xx (400, 401, 403, 404...) sur l'ALB public
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: !Ref Errors4xxThreshold
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      Metrics:
+        - Id: e1
+          Expression: "FILL(m1,0)+FILL(m2,0)"
+          Label: 4xx
+          ReturnData: true
+        - Id: m1
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApplicationELB
+              MetricName: HTTPCode_ELB_4XX_Count
+              Dimensions: [{Name: LoadBalancer, Value: !Ref PublicAlbFullName}]
+            Period: 60
+            Stat: Sum
+        - Id: m2
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/ApplicationELB
+              MetricName: HTTPCode_Target_4XX_Count
+              Dimensions: [{Name: LoadBalancer, Value: !Ref PublicAlbFullName}]
+            Period: 60
+            Stat: Sum
+
+  FrontendUnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-frontend-unhealthy"
+      AlarmDescription: Au moins une instance frontend unhealthy dans le Target Group
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Dimensions:
+        - {Name: TargetGroup, Value: !Ref FrontendTgFullName}
+        - {Name: LoadBalancer, Value: !Ref PublicAlbFullName}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  BackendUnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-backend-unhealthy"
+      AlarmDescription: Au moins une instance backend unhealthy (le /health teste aussi la base RDS)
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Dimensions:
+        - {Name: TargetGroup, Value: !Ref BackendTgFullName}
+        - {Name: LoadBalancer, Value: !Ref InternalAlbFullName}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  FrontendCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-frontend-cpu-80"
+      AlarmDescription: CPU moyenne frontend >= 80 %
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{Name: AutoScalingGroupName, Value: !Ref FrontendAsgName}]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  BackendCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-backend-cpu-80"
+      AlarmDescription: CPU moyenne backend >= 80 %
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{Name: AutoScalingGroupName, Value: !Ref BackendAsgName}]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  RdsCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-alert-rds-cpu-80"
+      AlarmDescription: CPU RDS >= 80 %
+      Namespace: AWS/RDS
+      MetricName: CPUUtilization
+      Dimensions: [{Name: DBInstanceIdentifier, Value: !Ref DbIdentifier}]
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  TopicArn:
+    Value: !If [CreateTopic, !Ref AlertTopic, !Ref ExistingTopicArn]
+  LambdaName:
+    Value: !Ref AlertFunction
