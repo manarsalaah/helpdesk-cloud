@@ -31,11 +31,6 @@ Parameters:
     Type: Number
     Default: 3001
 
-  MailFrom:
-    Type: String
-    Default: ''
-    Description: Adresse expediteur SES verifiee (vide = envoi de mails desactive)
-
 Resources:
 
   # --------------------------------------------------
@@ -166,6 +161,12 @@ Resources:
                 systemctl daemon-reload
                 systemctl enable --now helpdesk-frontend
               - {}
+
+  NotificationsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${ProjectName}-ticket-notifications'
+      DisplayName: HelpDesk
 
   FrontendAsg:
     Type: AWS::AutoScaling::AutoScalingGroup
@@ -328,7 +329,7 @@ Resources:
                 export NODE_ENV=production
                 export PORT=3001
                 export S3_BUCKET='${AttachmentsBucketName}'
-                export MAIL_FROM='${MailFrom}'
+                export SNS_TOPIC_ARN='${NotificationsTopicArn}'
                 export APP_URL='${AppUrl}'
 
                 cd /opt/helpdesk/source/app/backend
@@ -377,7 +378,7 @@ Resources:
                 AttachmentsBucketName:
                   Fn::ImportValue:
                     Fn::Sub: '${ProjectName}-AttachmentsBucketName'
-                MailFrom: !Ref MailFrom
+                NotificationsTopicArn: !Ref NotificationsTopic
                 AppUrl:
                   Fn::Sub: 'http://${PublicAlb.DNSName}'
   BackendAsg:
@@ -420,3 +421,7 @@ Outputs:
   BackendAsgName:
     Description: Auto Scaling Group backend
     Value: !Ref BackendAsg
+
+  NotificationsTopicArn:
+    Description: Topic SNS des notifications clients/techniciens
+    Value: !Ref NotificationsTopic

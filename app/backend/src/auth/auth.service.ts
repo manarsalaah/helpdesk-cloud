@@ -8,6 +8,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { Utilisateur } from '../database/entities-v2/utilisateur.entity';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class AuthService {
@@ -15,6 +16,7 @@ export class AuthService {
     @InjectRepository(Utilisateur)
     private readonly userRepo: Repository<Utilisateur>,
     private readonly jwtService: JwtService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async validateUser(email: string, password: string): Promise<Utilisateur> {
@@ -46,6 +48,9 @@ export class AuthService {
       email: user.email,
       role: user.role,
     };
+
+    // Abonne l'utilisateur aux notifications mail (idempotent, non bloquant).
+    this.notifications.registerRecipient(user.email);
 
     return {
       accessToken: this.jwtService.sign(payload),

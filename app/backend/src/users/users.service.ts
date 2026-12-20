@@ -14,6 +14,7 @@ import { Ticket } from '../database/entities-v2/ticket.entity';
 import { Commentaire } from '../database/entities-v2/commentaire.entity';
 import { RoleUtilisateur } from '../database/entities-v2/enums';
 
+import { NotificationsService } from '../notifications/notifications.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 
@@ -31,6 +32,8 @@ export class UsersService {
 
     @InjectRepository(Commentaire)
     private readonly commentRepo: Repository<Commentaire>,
+
+    private readonly notifications: NotificationsService,
   ) {}
 
   private toSafeUser(user: Utilisateur) {
@@ -104,6 +107,7 @@ export class UsersService {
 
     try {
       const saved = await this.userRepo.save(user);
+      this.notifications.registerRecipient(saved.email);
       return this.toSafeUser(saved);
     } catch (error) {
       if (this.isDuplicateEmail(error)) {
