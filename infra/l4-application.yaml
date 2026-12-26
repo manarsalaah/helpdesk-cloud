@@ -21,7 +21,7 @@ Parameters:
 
   GitHubRepoZip:
     Type: String
-    Default: https://github.com/manarsalaah/helpdesk-cloud/archive/refs/heads/feature/database-redesign.zip
+    Default: https://github.com/manarsalaah/helpdesk-cloud/archive/refs/heads/deploy-demo.zip
 
   FrontendPort:
     Type: Number
