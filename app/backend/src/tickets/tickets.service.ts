@@ -1,4 +1,4 @@
-
+```typescript
 import {
   Injectable,
   NotFoundException,
@@ -13,7 +13,12 @@ import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { basename, extname, join } from 'path';
 import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { StreamableFile } from '@nestjs/common';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -31,7 +36,9 @@ import {
 
 @Injectable()
 export class TicketsService {
-  private readonly s3 = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
+  private readonly s3 = new S3Client({
+    region: process.env.AWS_REGION || 'us-east-1',
+  });
 
   constructor(
     @InjectRepository(Ticket)
@@ -84,7 +91,9 @@ export class TicketsService {
       user.role === RoleUtilisateur.TECHNICIEN &&
       ticket.technicienAssigne?.id !== user.id
     ) {
-      throw new ForbiddenException('Accès réservé au technicien assigné à ce ticket');
+      throw new ForbiddenException(
+        'Accès réservé au technicien assigné à ce ticket',
+      );
     }
   }
 
@@ -99,6 +108,29 @@ export class TicketsService {
     };
   }
 
+  /** Notification à tous les administrateurs enregistrés. */
+  private async notifyAdministrators(
+    ticket: Ticket,
+    evenement: string,
+  ): Promise<void> {
+    try {
+      const admins = await this.utilisateurRepo.find({
+        where: { role: RoleUtilisateur.ADMINISTRATEUR },
+      });
+
+      for (const admin of admins) {
+        this.notifications.notifyAdministratorEvent(
+          admin.email,
+          admin.nom,
+          this.mailInfo(ticket),
+          evenement,
+        );
+      }
+    } catch {
+      // Une erreur de notification ne doit jamais bloquer le workflow.
+    }
+  }
+
   /** Mail au client (créateur) après un changement d'état. Jamais bloquant. */
   private notifyClient(ticket: Ticket, commentaire?: string): void {
     try {
@@ -109,7 +141,20 @@ export class TicketsService {
         commentaire,
       );
     } catch {
-      /* une erreur de mail ne doit jamais casser l'API */
+      // Une erreur de mail ne doit jamais casser l'API.
+    }
+  }
+
+  /** Mail au technicien après clôture du ticket. */
+  private notifyTechnicianClosed(ticket: Ticket): void {
+    try {
+      this.notifications.notifyTechnicianClosed(
+        ticket.technicienAssigne?.email,
+        ticket.technicienAssigne?.nom,
+        this.mailInfo(ticket),
+      );
+    } catch {
+      // Une erreur de notification ne doit jamais bloquer la clôture.
     }
   }
 
@@ -198,7 +243,11 @@ export class TicketsService {
     return qb.getMany();
   }
 
-  async addAttachment(id: string, user: Utilisateur, file: Express.Multer.File) {
+  async addAttachment(
+    id: string,
+    user: Utilisateur,
+    file: Express.Multer.File,
+  ) {
     const ticket = await this.getTicket(id);
     this.checkAccess(ticket, user);
     if (!file?.buffer) throw new BadRequestException('Aucun fichier reçu');
@@ -209,19 +258,22 @@ export class TicketsService {
 
     if (bucket) {
       try {
-        await this.s3.send(new PutObjectCommand({
-          Bucket: bucket,
-          Key: objectKey,
-          Body: file.buffer,
-          ContentType: file.mimetype,
-          ServerSideEncryption: 'AES256',
-        }));
+        await this.s3.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: objectKey,
+            Body: file.buffer,
+            ContentType: file.mimetype,
+            ServerSideEncryption: 'AES256',
+          }),
+        );
         storedKey = objectKey;
-      } catch (error) {
-        throw new ServiceUnavailableException('Impossible d’enregistrer la pièce jointe dans S3. Vérifiez les permissions IAM.');
+      } catch {
+        throw new ServiceUnavailableException(
+          'Impossible d’enregistrer la pièce jointe dans S3. Vérifiez les permissions IAM.',
+        );
       }
     } else {
-      // Stockage local conservé uniquement pour le développement sans bucket S3.
       const directory = join(process.cwd(), 'uploads', 'tickets');
       mkdirSync(directory, { recursive: true });
       const filename = `${randomUUID()}${extname(file.originalname).toLowerCase()}`;
@@ -239,24 +291,37 @@ export class TicketsService {
       });
       await this.pieceJointeRepo.save(attachment);
     } catch (error) {
-      if (bucket) await this.s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey })).catch(() => undefined);
+      if (bucket) {
+        await this.s3
+          .send(new DeleteObjectCommand({ Bucket: bucket, Key: objectKey }))
+          .catch(() => undefined);
+      }
       throw error;
     }
+
     return this.findOne(id, user);
   }
 
   async downloadAttachment(id: string, pieceId: string, user: Utilisateur) {
     const ticket = await this.getTicket(id);
     this.checkAccess(ticket, user);
+
     const attachment = await this.pieceJointeRepo.findOne({
       where: { id: pieceId, ticket: { id } },
     });
-    if (!attachment) throw new NotFoundException('Pièce jointe introuvable');
+
+    if (!attachment) {
+      throw new NotFoundException('Pièce jointe introuvable');
+    }
 
     if (attachment.cleS3.startsWith('local:')) {
       const safeName = basename(attachment.cleS3.slice('local:'.length));
       const filePath = join(process.cwd(), 'uploads', 'tickets', safeName);
-      if (!existsSync(filePath)) throw new NotFoundException('Fichier introuvable sur le serveur');
+
+      if (!existsSync(filePath)) {
+        throw new NotFoundException('Fichier introuvable sur le serveur');
+      }
+
       return {
         file: new StreamableFile(createReadStream(filePath)),
         name: attachment.nomFichier,
@@ -265,10 +330,22 @@ export class TicketsService {
     }
 
     const bucket = process.env.S3_BUCKET;
-    if (!bucket) throw new ServiceUnavailableException('Le bucket S3 n’est pas configuré.');
+    if (!bucket) {
+      throw new ServiceUnavailableException('Le bucket S3 n’est pas configuré.');
+    }
+
     try {
-      const result = await this.s3.send(new GetObjectCommand({ Bucket: bucket, Key: attachment.cleS3 }));
-      if (!result.Body) throw new NotFoundException('Fichier introuvable dans S3');
+      const result = await this.s3.send(
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: attachment.cleS3,
+        }),
+      );
+
+      if (!result.Body) {
+        throw new NotFoundException('Fichier introuvable dans S3');
+      }
+
       return {
         file: new StreamableFile(result.Body as Readable),
         name: attachment.nomFichier,
@@ -276,10 +353,12 @@ export class TicketsService {
       };
     } catch (error) {
       if (error instanceof NotFoundException) throw error;
-      throw new ServiceUnavailableException('Impossible de télécharger la pièce jointe depuis S3.');
+
+      throw new ServiceUnavailableException(
+        'Impossible de télécharger la pièce jointe depuis S3.',
+      );
     }
   }
-
 
   async findOne(id: string, user: Utilisateur) {
     const ticket = await this.getTicket(id);
@@ -347,6 +426,7 @@ export class TicketsService {
     const savedTicket = await this.ticketRepo.save(ticket);
 
     this.notifyClient(savedTicket);
+    void this.notifyAdministrators(savedTicket, 'Nouveau ticket créé');
 
     return this.findOne(savedTicket.id, user);
   }
@@ -361,9 +441,7 @@ export class TicketsService {
     const ticket = await this.getTicket(id);
 
     if (ticket.etat !== EtatTicket.OUVERT) {
-      throw new ConflictException(
-        'Seul un ticket ouvert peut être approuvé',
-      );
+      throw new ConflictException('Seul un ticket ouvert peut être approuvé');
     }
 
     const oldState = ticket.etat;
@@ -426,15 +504,12 @@ export class TicketsService {
     });
 
     this.notifyClient(ticket);
+    void this.notifyAdministrators(ticket, 'Ticket pris en charge');
 
     return this.findOne(id, user);
   }
 
-  async assigner(
-    id: string,
-    user: Utilisateur,
-    technicienId: string,
-  ) {
+  async assigner(id: string, user: Utilisateur, technicienId: string) {
     if (user.role !== RoleUtilisateur.ADMINISTRATEUR) {
       throw new ForbiddenException('Action réservée à l’administrateur');
     }
@@ -463,7 +538,7 @@ export class TicketsService {
         ticket.createur?.nom,
       );
     } catch {
-      /* non bloquant */
+      // Non bloquant.
     }
 
     return this.findOne(id, user);
@@ -526,9 +601,7 @@ export class TicketsService {
     }
 
     if (ticket.etat !== EtatTicket.RESOLU) {
-      throw new ConflictException(
-        'Seul un ticket résolu peut être clôturé',
-      );
+      throw new ConflictException('Seul un ticket résolu peut être clôturé');
     }
 
     await this.dataSource.transaction(async (manager) => {
@@ -543,6 +616,9 @@ export class TicketsService {
         'Ticket clôturé par son créateur',
       );
     });
+
+    void this.notifyAdministrators(ticket, 'Ticket clôturé');
+    this.notifyTechnicianClosed(ticket);
 
     return this.findOne(id, user);
   }
@@ -600,9 +676,7 @@ export class TicketsService {
     }
 
     if (ticket.etat !== EtatTicket.EN_COURS) {
-      throw new ConflictException(
-        'Seul un ticket en cours peut être résolu',
-      );
+      throw new ConflictException('Seul un ticket en cours peut être résolu');
     }
 
     await this.dataSource.transaction(async (manager) => {
@@ -619,6 +693,7 @@ export class TicketsService {
     });
 
     this.notifyClient(ticket, commentaire);
+    void this.notifyAdministrators(ticket, 'Ticket résolu');
 
     return this.findOne(id, user);
   }
@@ -641,3 +716,4 @@ export class TicketsService {
     });
   }
 }
+```
