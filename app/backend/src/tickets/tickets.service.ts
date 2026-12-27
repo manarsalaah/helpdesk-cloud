@@ -1,4 +1,3 @@
-```typescript
 import {
   Injectable,
   NotFoundException,
@@ -716,4 +715,3 @@ export class TicketsService {
     });
   }
 }
-```
