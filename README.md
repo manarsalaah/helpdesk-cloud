@@ -41,5 +41,6 @@ bash scripts/destroy.sh
 ```
 Le stack L5 possède une politique Snapshot sur RDS ; le snapshot conservé continue d'occuper du stockage et doit être supprimé séparément si l'enseignant l'autorise. Le script ne doit jamais cibler les stacks gérées par AWS Academy.
 
+
 ## Limites et validation
 Les templates n'ont pas été déployés dans votre compte AWS depuis cet environnement. Le compte AWS Academy peut refuser certaines ressources ou tailles. Le backend source contient encore des points à finaliser pour une vraie production (permissions métier, migration TypeORM, intégration S3 complète, secrets récupérés via SDK, tests). Le template L4 télécharge le dépôt GitHub public au boot : remplacer par un artefact versionné/CI-CD pour un usage réel.
