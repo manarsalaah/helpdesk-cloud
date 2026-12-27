@@ -153,4 +153,37 @@ export class NotificationsService {
       this.footer();
     this.send(techEmail, subject, body);
   }
+      /** Administrateur : événement important concernant un ticket. */
+  notifyAdministratorEvent(
+    adminEmail: string | undefined,
+    adminNom: string | undefined,
+    ticket: TicketMailInfo,
+    evenement: string,
+  ): void {
+    const subject = `[HelpDesk] ${evenement} : "${ticket.titre}"`;
+    const body =
+      `Bonjour ${adminNom || 'Administrateur'},\n\n` +
+      `Un événement concernant un ticket nécessite votre attention.\n\n` +
+      `Événement : ${evenement}\n` +
+      `${this.details(ticket)}\n` +
+      this.footer();
+
+    this.send(adminEmail, subject, body);
+  }
+
+  /** Technicien : son ticket vient d'être clôturé par le créateur. */
+  notifyTechnicianClosed(
+    techEmail: string | undefined,
+    techNom: string | undefined,
+    ticket: TicketMailInfo,
+  ): void {
+    const subject = `[HelpDesk] Ticket cloture : "${ticket.titre}"`;
+    const body =
+      `Bonjour ${techNom || ''},\n\n` +
+      `Le créateur vient de clôturer le ticket sur lequel vous êtes intervenu.\n\n` +
+      `${this.details(ticket)}\n` +
+      this.footer();
+
+    this.send(techEmail, subject, body);
+  }
 }
